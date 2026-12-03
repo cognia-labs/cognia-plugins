@@ -58,7 +58,9 @@ release is published with three assets:
   digest and archive digest;
 - `SHA256SUMS`: checksums of both.
 
-A tag that already has a release is refused, and published releases are immutable. A new
+A tag whose release is already published is refused, and published releases are immutable. A
+rerun after a failed publish finishes the draft it left, once every asset it already holds
+matches this run byte for byte. A new
 plugin build is always a new version.
 
 ## Repository layout

@@ -5,7 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { archiveSet, compareSets, listSet, packRelease, releaseNotes } from "./release.mjs"
+import { archiveSet, compareSets, listSet, packRelease, publishRelease, releaseNotes } from "./release.mjs"
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const LONG = `builtin-plugins/${"a".repeat(40)}/${"b".repeat(64)}.cjs`
@@ -106,4 +106,140 @@ test("pack refuses a malformed tag, an unlisted file and a digest mismatch", (t)
   const tampered = makeSet(t)
   fs.writeFileSync(path.join(tampered, "b.txt"), "tampered")
   assert.throws(() => packRelease({ setDir: tampered, tag: "v1.0.0", outDir: out }), /Digest mismatch.*b\.txt/)
+})
+
+/**
+ * A GitHub stand-in holding releases by id. `failOn` makes the named command
+ * (`create`, `edit`, `upload`) fail once, after its effect where GitHub's
+ * would have landed (a draft exists once `create` has uploaded anything).
+ */
+function fakeGitHub(t, { releases = [], failOn = new Set() } = {}) {
+  const state = { releases: structuredClone(releases), calls: [], nextId: 100 }
+  const byTag = (tag) => state.releases.filter((release) => release.tag_name === tag)
+  state.gh = (args, { capture } = {}) => {
+    state.calls.push(args.slice(0, 2).join(" "))
+    if (args[0] === "api" && args.includes("--slurp")) {
+      assert.equal(capture, true)
+      return JSON.stringify([state.releases.slice(0, 1), state.releases.slice(1)])
+    }
+    if (args[0] === "api" && args.includes("DELETE")) {
+      const id = Number(args.at(-1).split("/").at(-1))
+      for (const release of state.releases) release.assets = release.assets.filter((asset) => asset.id !== id)
+      return ""
+    }
+    const [, command, tag] = args
+    const fail = () => {
+      if (!failOn.has(command)) return
+      failOn.delete(command)
+      throw new Error(`gh release ${command} failed`)
+    }
+    if (command === "create") {
+      const files = args.slice(3, args.indexOf("--verify-tag"))
+      state.releases.push({
+        id: state.nextId++,
+        tag_name: tag,
+        draft: true,
+        assets: files.map((file) => ({ id: state.nextId++, name: path.basename(file), state: "uploaded", bytes: fs.readFileSync(file) })),
+      })
+      return fail() ?? ""
+    }
+    const [release] = byTag(tag)
+    assert.ok(release, `gh release ${command} ${tag}: release not found`)
+    if (command === "edit") {
+      fail()
+      assert.deepEqual(args.slice(3), ["--draft=false"])
+      release.draft = false
+    } else if (command === "upload") {
+      fail()
+      for (const file of args.slice(3))
+        release.assets.push({ id: state.nextId++, name: path.basename(file), state: "uploaded", bytes: fs.readFileSync(file) })
+    } else if (command === "download") {
+      const directory = args[args.indexOf("--dir") + 1]
+      const wanted = args.flatMap((arg, index) => (args[index - 1] === "--pattern" ? [arg] : []))
+      for (const asset of release.assets.filter((asset) => wanted.includes(asset.name)))
+        fs.writeFileSync(path.join(directory, asset.name), asset.bytes)
+    } else assert.fail(`unexpected gh ${args.join(" ")}`)
+    return ""
+  }
+  return state
+}
+
+function releaseAssets(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-release-assets-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  packRelease({ setDir: makeSet(t), tag: "v1.2.3", outDir: dir })
+  const notes = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-release-notes-")), "notes.md")
+  fs.writeFileSync(notes, "notes")
+  t.after(() => fs.rmSync(path.dirname(notes), { recursive: true, force: true }))
+  return { dir, notes, names: fs.readdirSync(dir).sort() }
+}
+
+test("publish creates a draft with every asset and then publishes it", (t) => {
+  const { dir, notes, names } = releaseAssets(t)
+  const github = fakeGitHub(t)
+  const result = publishRelease({ tag: "v1.2.3", dir, notesFile: notes, gh: github.gh })
+  assert.deepEqual(result, { resumed: false, uploaded: names, replaced: [] })
+  assert.equal(github.releases.length, 1)
+  assert.equal(github.releases[0].draft, false)
+  assert.deepEqual(github.releases[0].assets.map((asset) => asset.name).sort(), names)
+})
+
+test("a rerun publishes the draft a failed publish left, without a second release", (t) => {
+  const { dir, notes } = releaseAssets(t)
+  const github = fakeGitHub(t, { failOn: new Set(["edit"]) })
+  assert.throws(() => publishRelease({ tag: "v1.2.3", dir, notesFile: notes, gh: github.gh }), /edit failed/)
+  assert.equal(github.releases[0].draft, true)
+  const result = publishRelease({ tag: "v1.2.3", dir, notesFile: notes, gh: github.gh })
+  assert.deepEqual(result, { resumed: true, uploaded: [], replaced: [] })
+  assert.equal(github.releases.length, 1)
+  assert.equal(github.releases[0].draft, false)
+  assert.equal(github.calls.filter((call) => call === "release create").length, 1)
+})
+
+test("a resumed draft gets its missing and unfinished assets uploaded before it is published", (t) => {
+  const { dir, notes, names } = releaseAssets(t)
+  const [archive, descriptor] = [names.find((name) => name.endsWith(".tar.gz")), "release.json"]
+  const github = fakeGitHub(t, {
+    releases: [
+      {
+        id: 1,
+        tag_name: "v1.2.3",
+        draft: true,
+        assets: [
+          { id: 2, name: archive, state: "uploaded", bytes: fs.readFileSync(path.join(dir, archive)) },
+          { id: 3, name: descriptor, state: "starter", bytes: Buffer.from("{") },
+        ],
+      },
+    ],
+  })
+  const result = publishRelease({ tag: "v1.2.3", dir, notesFile: notes, gh: github.gh })
+  assert.deepEqual(result, { resumed: true, uploaded: ["SHA256SUMS", descriptor], replaced: [descriptor] })
+  const [release] = github.releases
+  assert.equal(release.draft, false)
+  assert.deepEqual(release.assets.map((asset) => asset.name).sort(), names)
+  for (const asset of release.assets) assert.ok(Buffer.from(asset.bytes).equals(fs.readFileSync(path.join(dir, asset.name))))
+})
+
+test("publish never touches a published release and refuses drafts it cannot vouch for", (t) => {
+  const { dir, notes, names } = releaseAssets(t)
+  const asset = (name, bytes) => ({ id: name.length, name, state: "uploaded", bytes })
+  const refusals = [
+    [[{ id: 1, tag_name: "v1.2.3", draft: false, assets: [] }], /already has a published release/],
+    [
+      [
+        { id: 1, tag_name: "v1.2.3", draft: true, assets: [] },
+        { id: 2, tag_name: "v1.2.3", draft: true, assets: [] },
+      ],
+      /2 draft releases/,
+    ],
+    [[{ id: 1, tag_name: "v1.2.3", draft: true, assets: [asset("other.zip", Buffer.from("x"))] }], /did not produce \(other\.zip\)/],
+    [[{ id: 1, tag_name: "v1.2.3", draft: true, assets: [asset(names[0], Buffer.from("different"))] }], /holds a different/],
+  ]
+  for (const [releases, message] of refusals) {
+    const github = fakeGitHub(t, { releases })
+    const before = structuredClone(github.releases)
+    assert.throws(() => publishRelease({ tag: "v1.2.3", dir, notesFile: notes, gh: github.gh }), message)
+    assert.deepEqual(github.releases, before)
+    assert.equal(github.calls.some((call) => ["release create", "release edit", "release upload"].includes(call)), false)
+  }
 })

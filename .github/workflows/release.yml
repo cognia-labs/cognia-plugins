@@ -112,6 +112,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -125,10 +126,6 @@ jobs:
             echo "::error::the set was produced from $revision, not $GITHUB_SHA"
             exit 1
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::$TAG already has a release; published assets are never replaced"
-            exit 1
-          fi
           node scripts/release.mjs notes release/release.json > notes.md
-          gh release create "$TAG" release/* --verify-tag --title "$TAG" --notes-file notes.md --draft
-          gh release edit "$TAG" --draft=false
+          # Refuses a published release, resumes the draft a failed run left.
+          node scripts/release.mjs publish --tag "$TAG" --dir release --notes notes.md

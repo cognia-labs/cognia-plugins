@@ -6,6 +6,7 @@
 //   node scripts/release.mjs compare <set A> <set B>
 //   node scripts/release.mjs pack --set <set dir> --tag <tag> --out <dir>
 //   node scripts/release.mjs notes <release.json>
+//   node scripts/release.mjs publish --tag <tag> --dir <assets dir> --notes <notes.md>
 //
 // `compare` fails unless both sets hold the same files with the same bytes and
 // executable bits, the set manifest included.
@@ -15,9 +16,18 @@
 // 0644 or 0755, gzip OS byte fixed to Unix), with a `release.json` that ties
 // the tag to the source revision, kit, profile and archive digest, and a
 // `SHA256SUMS` over both.
+//
+// `publish` creates the GitHub Release as a draft, uploads the assets and then
+// publishes it. A run that failed after the draft existed is resumed: the one
+// draft for the tag is checked asset by asset against this run's bytes, the
+// missing assets are uploaded and the draft is published. A published release
+// is never touched (they are immutable), and an ambiguous or mismatching
+// draft is refused for a person to inspect.
 
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { gzipSync } from "node:zlib"
@@ -187,6 +197,73 @@ export function releaseNotes(release) {
   ].join("\n")
 }
 
+/** Run the GitHub CLI; returns its stdout when `capture` is set. */
+function runGh(args, { capture = false } = {}) {
+  return execFileSync("gh", args, {
+    encoding: "utf8",
+    stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+    maxBuffer: 64 * 1024 * 1024,
+  })
+}
+
+/**
+ * Publish the files of `dir` as the release for `tag`, or finish a draft an
+ * earlier run of the same tag left behind. `gh(args, { capture })` runs the
+ * GitHub CLI against the current repository. Returns what this run did.
+ */
+export function publishRelease({ tag, dir, notesFile, gh = runGh }) {
+  if (!TAG_PATTERN.test(tag)) throw new Error(`Release tags look like v1.2.3, got ${tag}`)
+  const assets = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
+    .sort()
+  if (!assets.length) throw new Error(`No release assets in ${dir}`)
+  const pages = JSON.parse(gh(["api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases"], { capture: true }))
+  const matches = pages.flat().filter((release) => release.tag_name === tag)
+  if (matches.some((release) => !release.draft))
+    throw new Error(`${tag} already has a published release; published assets are never replaced, so release a new version`)
+  if (matches.length > 1)
+    throw new Error(`${tag} has ${matches.length} draft releases (ids ${matches.map((release) => release.id).join(", ")}); delete all but one, then rerun`)
+
+  if (!matches.length) {
+    gh([
+      "release", "create", tag, ...assets.map((name) => path.join(dir, name)),
+      "--verify-tag", "--title", tag, "--notes-file", notesFile, "--draft",
+    ])
+    gh(["release", "edit", tag, "--draft=false"])
+    return { resumed: false, uploaded: assets, replaced: [] }
+  }
+
+  // Resume the draft. An asset whose upload never completed is not an asset
+  // yet: remove it and upload it again. A completed one must be byte-identical
+  // to this run's, which the reproducible archive guarantees for the same tag.
+  const [draft] = matches
+  const foreign = draft.assets.filter((asset) => !assets.includes(asset.name)).map((asset) => asset.name)
+  if (foreign.length)
+    throw new Error(`The draft release for ${tag} holds assets this run did not produce (${foreign.join(", ")}); delete the draft, then rerun`)
+  const incomplete = draft.assets.filter((asset) => asset.state !== "uploaded")
+  for (const asset of incomplete) gh(["api", "--method", "DELETE", `repos/{owner}/{repo}/releases/assets/${asset.id}`])
+  const uploaded = draft.assets.filter((asset) => asset.state === "uploaded").map((asset) => asset.name)
+  if (uploaded.length) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-release-draft-"))
+    try {
+      gh(["release", "download", tag, "--dir", scratch, ...uploaded.flatMap((name) => ["--pattern", name])])
+      for (const name of uploaded) {
+        const remote = path.join(scratch, name)
+        if (!fs.existsSync(remote) || !fs.readFileSync(remote).equals(fs.readFileSync(path.join(dir, name))))
+          throw new Error(`The draft release for ${tag} holds a different ${name} than this run produced; delete the draft, then rerun`)
+      }
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true })
+    }
+  }
+  const missing = assets.filter((name) => !uploaded.includes(name))
+  if (missing.length) gh(["release", "upload", tag, ...missing.map((name) => path.join(dir, name))])
+  gh(["release", "edit", tag, "--draft=false"])
+  return { resumed: true, uploaded: missing, replaced: incomplete.map((asset) => asset.name) }
+}
+
 function argument(argv, name) {
   const index = argv.indexOf(name)
   return index >= 0 ? argv[index + 1] : undefined
@@ -212,9 +289,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`[release] ${release.archive.name} ${release.archive.sha256} (${release.set.files} files)`)
   } else if (command === "notes" && rest.length === 1) {
     process.stdout.write(releaseNotes(JSON.parse(fs.readFileSync(path.resolve(rest[0]), "utf8"))))
+  } else if (command === "publish" && argument(rest, "--tag") && argument(rest, "--dir") && argument(rest, "--notes")) {
+    const result = publishRelease({
+      tag: argument(rest, "--tag"),
+      dir: path.resolve(argument(rest, "--dir")),
+      notesFile: path.resolve(argument(rest, "--notes")),
+    })
+    console.log(
+      `[release] published ${argument(rest, "--tag")}` +
+        (result.resumed ? ` from its draft (uploaded: ${result.uploaded.join(", ") || "none"})` : "")
+    )
   } else {
     console.error(
-      "usage: release.mjs compare <set A> <set B>\n       release.mjs pack --set <dir> --tag <vX.Y.Z> --out <dir>\n       release.mjs notes <release.json>"
+      "usage: release.mjs compare <set A> <set B>\n       release.mjs pack --set <dir> --tag <vX.Y.Z> --out <dir>\n       release.mjs notes <release.json>\n       release.mjs publish --tag <vX.Y.Z> --dir <assets> --notes <notes.md>"
     )
     process.exit(2)
   }
