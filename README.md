@@ -85,6 +85,22 @@ configuration are made here.
 Tests that depend on the main repository's modules or runtime are listed in
 `host-integration-tests.json`; they run there and are skipped here.
 
+### Trying a set in Cognia
+
+Cognia's build stages a plugin set produced anywhere when `COGNIA_PLUGIN_ARTIFACTS` (or
+`--from`) names it, and then does not read its own plugin sources:
+
+```bash
+pnpm produce                                    # here: writes artifact/
+COGNIA_PLUGIN_ARTIFACTS="$PWD/artifact" pnpm dev   # in the Cognia checkout
+```
+
+The same variable works for `pnpm tauri dev`, `pnpm build` and `pnpm mobile:prepare`. Cognia
+accepts the set only when its authoring kit pin (`lib/plugin/distribution/authoring-kit.json`)
+names the kit in this repository's `authoring-kit.lock.json` and its current sources still
+match that kit; otherwise staging stops with an authoring kit ABI mismatch and changes nothing.
+Rebuild and pin the kit in Cognia first, then update this repository's lock.
+
 ## License
 
 [AGPL-3.0-only](LICENSE)
