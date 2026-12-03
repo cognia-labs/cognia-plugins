@@ -18,6 +18,11 @@ repository imports it. Until that changes:
    failure the Host shares; report it instead.
 4. **Do not touch `scripts/build/`.** It holds the kit's tooling, written by
    `node scripts/bootstrap.mjs`.
+5. **Dependency versions follow the Host.** Do not bump a dependency, override, catalog
+   entry or patch here on its own: the produced set would stop matching the Host's. When
+   `scripts/sync-from-host.sh` (or `node scripts/check-host-dependencies.mjs <host
+   checkout>`) reports a difference, align `package.json` and `pnpm-workspace.yaml` with
+   the Host, run `pnpm install`, and commit that separately from the import.
 
 ## Changing the kit pin
 

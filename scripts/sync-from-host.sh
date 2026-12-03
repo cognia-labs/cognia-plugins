@@ -13,6 +13,11 @@
 # revisions in host-sync.json. Files this repository owns (its root config,
 # scripts/*.mjs, docs) are outside the path list, so the merge cannot touch them;
 # plugin files are not edited in this repository, so it cannot conflict either.
+#
+# Last, with or without new history, it compares this repository's dependency
+# versions with the Host's at that revision (scripts/check-host-dependencies.mjs)
+# and exits 1 on a difference: the import stays merged, and the versions are
+# aligned in a commit of their own before anything is produced from it.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,6 +35,15 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 git clone --quiet --single-branch --branch "$ref" --no-tags "$source" "$work/host"
 host_revision="$(git -C "$work/host" rev-parse HEAD)"
+# The Host's dependency declarations at that revision; filter-repo removes them
+# from the clone.
+mkdir "$work/host-dependencies"
+# shellcheck disable=SC2046 # one path per line, none with spaces
+git -C "$work/host" archive HEAD $(git -C "$work/host" ls-tree --name-only HEAD package.json pnpm-workspace.yaml pnpm-lock.yaml patches) |
+  tar -x -C "$work/host-dependencies"
+check_dependencies() {
+  node "$repo/scripts/check-host-dependencies.mjs" "$work/host-dependencies"
+}
 grep -v '^#' "$repo/host-sync-paths.txt" | sed '/^$/d' > "$work/paths"
 git -C "$work/host" filter-repo --quiet --force --paths-from-file "$work/paths"
 filtered="$(git -C "$work/host" rev-parse HEAD)"
@@ -43,6 +57,7 @@ fi
 if [ "$filtered" = "$previous" ]; then
   echo "sync-from-host: no new plugin history at $ref ($host_revision)"
   git -C "$repo" branch --quiet -D host-sync
+  check_dependencies
   exit 0
 fi
 count="$(git -C "$repo" rev-list --count "$previous..$filtered")"
@@ -56,3 +71,8 @@ node -e '
 git -C "$repo" commit --quiet --amend --no-edit -- host-sync.json
 git -C "$repo" branch --quiet -D host-sync
 echo "sync-from-host: merged $count commit(s) from $ref at $host_revision"
+if ! check_dependencies; then
+  echo "sync-from-host: the import is merged, but the dependency versions above differ from the Host's;" >&2
+  echo "align them in a separate commit before producing a set" >&2
+  exit 1
+fi

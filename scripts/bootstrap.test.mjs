@@ -5,7 +5,8 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { test } from "node:test"
-import { KIT_DIR, KIT_PIN, assertKitTooling, bootstrap, installKitTooling } from "./bootstrap.mjs"
+import { createHash } from "node:crypto"
+import { KIT_DIR, KIT_PIN, assertKitDependencies, assertKitTooling, bootstrap, installKitTooling } from "./bootstrap.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -123,4 +124,101 @@ test("bootstraps the pinned kit and its tooling into a fresh checkout", async ()
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
+})
+
+/**
+ * A checkout with a pinned kit manifest and an install laid out as pnpm does:
+ * the kit package behind a symlink into `.pnpm`, its own dependencies beside
+ * it there, and `packages` as name → version under the root `node_modules`.
+ */
+async function makeInstall(scratch, { toolchain, sdkDependencies, rootPackages, sdkResolves }) {
+  const repo = join(scratch, "repo")
+  const manifest = {
+    schema: 1,
+    toolchain,
+    packages: [{ name: "@cognia/plugin-sdk", version: "0.3.0", file: "sdk.tgz", dependencies: sdkDependencies }],
+    files: {},
+  }
+  const bytes = JSON.stringify(manifest)
+  await mkdir(join(repo, KIT_DIR), { recursive: true })
+  await writeFile(join(repo, KIT_DIR, "authoring-kit.json"), bytes)
+  const kitSha256 = createHash("sha256").update(bytes).digest("hex")
+  await writeFile(join(repo, KIT_PIN), JSON.stringify({ schema: 1, sha256: kitSha256, url: "https://example.invalid/kit.json" }))
+  const writePackage = async (directory, name, version) => {
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, "package.json"), JSON.stringify({ name, version, exports: { ".": "./index.js" } }))
+  }
+  for (const [name, version] of Object.entries(rootPackages))
+    await writePackage(join(repo, "node_modules", name), name, version)
+  const store = join(repo, "node_modules", ".pnpm", "@cognia+plugin-sdk@file+sdk.tgz", "node_modules")
+  await writePackage(join(store, "@cognia", "plugin-sdk"), "@cognia/plugin-sdk", "0.3.0")
+  for (const [name, version] of Object.entries(sdkResolves)) await writePackage(join(store, name), name, version)
+  const { symlink } = await import("node:fs/promises")
+  await mkdir(join(repo, "node_modules", "@cognia"), { recursive: true })
+  await symlink(join(store, "@cognia", "plugin-sdk"), join(repo, "node_modules", "@cognia", "plugin-sdk"), "dir")
+  return { repo, kitSha256 }
+}
+
+test("accepts an install that resolves the kit's toolchain and every exact version its packages declare", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-kit-deps-"))
+  try {
+    const { repo, kitSha256 } = await makeInstall(scratch, {
+      toolchain: { node: "v26.5.0", esbuild: "0.28.2", tailwind: "4.3.5" },
+      sdkDependencies: { ai: "7.0.163", zod: "4.6.7", react: "^19.3.0" },
+      rootPackages: { esbuild: "0.28.2", tailwindcss: "4.3.5", zod: "4.6.7" },
+      // zod is found at the root, as a hoisted package would be; a range is not compared.
+      sdkResolves: { ai: "7.0.163", react: "19.2.0" },
+    })
+    assertKitDependencies({ root: repo, kitSha256 })
+    assertKitDependencies({ root: repo })
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("refuses Tailwind, esbuild or an SDK dependency resolved to another version than the kit's", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-kit-deps-drift-"))
+  try {
+    // What an older Tailwind pin and an `ai: catalog:` override behind the
+    // Host's catalog did: the set's CSS and the SDK's own `ai` changed.
+    const { repo, kitSha256 } = await makeInstall(scratch, {
+      toolchain: { node: "v26.5.0", esbuild: "0.28.2", tailwind: "4.3.5" },
+      sdkDependencies: { ai: "7.0.163", zod: "4.6.7", dexie: "4.4.7" },
+      rootPackages: { tailwindcss: "4.3.3", zod: "4.6.7" },
+      sdkResolves: { ai: "7.0.128" },
+    })
+    assert.throws(
+      () => assertKitDependencies({ root: repo, kitSha256 }),
+      (error) => {
+        assert.match(error.message, /tailwindcss 4\.3\.3; the kit was built with 4\.3\.5/)
+        assert.match(error.message, /esbuild is not installed; the kit was built with 0\.28\.2/)
+        assert.match(error.message, /@cognia\/plugin-sdk declares ai 7\.0\.163; it resolves 7\.0\.128 here/)
+        assert.match(error.message, /@cognia\/plugin-sdk declares dexie 4\.4\.7; it resolves nothing here/)
+        assert.doesNotMatch(error.message, /zod/)
+        assert.match(error.message, /then run `pnpm install`/)
+        return true
+      }
+    )
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("refuses to compare against a kit directory that is not the pinned kit", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-kit-deps-pin-"))
+  try {
+    const { repo } = await makeInstall(scratch, {
+      toolchain: { esbuild: "0.28.2", tailwind: "4.3.5" },
+      sdkDependencies: {},
+      rootPackages: { esbuild: "0.28.2", tailwindcss: "4.3.5" },
+      sdkResolves: {},
+    })
+    assert.throws(() => assertKitDependencies({ root: repo, kitSha256: "3".repeat(64) }), /is not the pinned kit 333333333333; run `node scripts\/bootstrap\.mjs`/)
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("this checkout's install matches its pinned kit", () => {
+  assertKitDependencies({ root })
 })

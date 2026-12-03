@@ -82,6 +82,15 @@ into this repository, with their history, by `scripts/sync-from-host.sh`. Contri
 plugin code should be made there. Changes to this repository's own tooling and
 configuration are made here.
 
+Until Cognia consumes the released set, both repositories produce the set from the same
+plugin sources, so they must resolve the same dependency versions. After every import,
+`scripts/sync-from-host.sh` compares this repository's direct dependencies, overrides,
+catalog and patches with the Host's at the imported revision, and exits with an error
+when they differ (the import stays merged; align the versions in a commit of their own).
+`node scripts/check-host-dependencies.mjs <Cognia checkout>` runs the same comparison.
+`pnpm build` and `pnpm produce` also refuse an install whose esbuild, Tailwind or
+authoring-package dependencies differ from the versions the pinned kit was built with.
+
 Tests that depend on the main repository's modules or runtime are listed in
 `host-integration-tests.json`; they run there and are skipped here.
 

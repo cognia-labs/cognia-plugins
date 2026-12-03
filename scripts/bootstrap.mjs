@@ -13,6 +13,11 @@
 //    interrupted install never leaves old and new tools mixed. A stamp in it
 //    names the kit; `--check` (run before `build` and `produce`) refuses
 //    tooling that does not match the pinned kit.
+// 3. `--check` also refuses an install that resolves other versions than the
+//    kit was built with: the esbuild and Tailwind versions its toolchain
+//    records, and every exact dependency version its packages declare (an
+//    override or catalog entry in pnpm-workspace.yaml can force another one on
+//    the SDK). It reads node_modules, so it runs after `pnpm install`.
 //
 //   node scripts/bootstrap.mjs --check
 
@@ -122,6 +127,66 @@ export function assertKitTooling({ root = ROOT, kitSha256 } = {}) {
       throw new Error(`${relative} differs from the kit's copy${fix}`)
 }
 
+/** The toolchain entries a kit records, by the package that provides each. */
+const KIT_TOOLCHAIN_PACKAGES = { esbuild: "esbuild", tailwind: "tailwindcss" }
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+
+/**
+ * The version of `name` that Node resolves from `directory`: the first
+ * `node_modules/<name>/package.json` up the tree, read directly so a package
+ * whose exports map hides its package.json still counts.
+ */
+function resolvedVersion(directory, name) {
+  for (let current = directory; ; current = path.dirname(current)) {
+    if (path.basename(current) !== "node_modules") {
+      const file = path.join(current, "node_modules", name, "package.json")
+      if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8")).version
+    }
+    if (path.dirname(current) === current) return undefined
+  }
+}
+
+/**
+ * Throw unless the installed dependencies are the versions the pinned kit
+ * was built with: its toolchain's esbuild and Tailwind, resolved from the
+ * repository root, and each exact dependency version its packages declare,
+ * resolved from where that package is installed.
+ */
+export function assertKitDependencies({ root = ROOT, kitSha256 } = {}) {
+  kitSha256 ??= JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8")).sha256
+  const manifestFile = path.join(root, KIT_DIR, "authoring-kit.json")
+  if (!fs.existsSync(manifestFile) || sha256(fs.readFileSync(manifestFile)) !== kitSha256)
+    throw new Error(`${KIT_DIR} is not the pinned kit ${kitSha256.slice(0, 12)}; run \`node scripts/bootstrap.mjs\``)
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"))
+  const problems = []
+  for (const [key, name] of Object.entries(KIT_TOOLCHAIN_PACKAGES)) {
+    const expected = manifest.toolchain?.[key]
+    if (expected === undefined) continue
+    const installed = resolvedVersion(root, name)
+    if (installed !== expected)
+      problems.push(`${name} ${installed ?? "is not installed"}; the kit was built with ${expected}`)
+  }
+  for (const entry of manifest.packages ?? []) {
+    const link = path.join(root, "node_modules", entry.name)
+    if (!fs.existsSync(link)) {
+      problems.push(`${entry.name} is not installed`)
+      continue
+    }
+    const directory = fs.realpathSync(link)
+    for (const [name, expected] of Object.entries(entry.dependencies ?? {})) {
+      if (!EXACT_VERSION.test(expected)) continue
+      const installed = resolvedVersion(directory, name)
+      if (installed !== expected)
+        problems.push(`${entry.name} declares ${name} ${expected}; it resolves ${installed ?? "nothing"} here`)
+    }
+  }
+  if (problems.length)
+    throw new Error(
+      `the install differs from kit ${kitSha256.slice(0, 12)}:\n  - ${problems.join("\n  - ")}\n` +
+        "align package.json and pnpm-workspace.yaml (overrides, catalog) with the kit, then run `pnpm install`"
+    )
+}
+
 export async function bootstrap({ root = ROOT, fetchImpl } = {}) {
   const pinFile = path.join(root, KIT_PIN)
   const kitRoot = path.join(root, KIT_DIR)
@@ -139,6 +204,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.argv.includes("--check")) {
     try {
       assertKitTooling()
+      assertKitDependencies()
     } catch (error) {
       console.error(`[bootstrap] ${error.message}`)
       process.exit(1)
