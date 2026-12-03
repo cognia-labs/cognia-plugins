@@ -13,7 +13,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { buildFrontendPlugin, writeFrontendPackage } from "./plugin/build-frontend-plugins.mjs"
 import { readAuthoringKit } from "./plugin/bootstrap-authoring-kit.mjs"
-import { KIT_DIR, KIT_PIN } from "./bootstrap.mjs"
+import { KIT_DIR, KIT_PIN, assertKitTooling } from "./bootstrap.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -39,6 +39,7 @@ export function frontendPlugins(root, requested = []) {
 export async function buildAll({ root = ROOT, requested = [], outDir } = {}) {
   const pin = JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8"))
   const kit = readAuthoringKit(path.join(root, KIT_DIR), pin.sha256)
+  assertKitTooling({ root, kitSha256: pin.sha256 })
   outDir = path.resolve(outDir ?? path.join(root, "packages-out"))
   fs.mkdirSync(outDir, { recursive: true })
   const packages = []
