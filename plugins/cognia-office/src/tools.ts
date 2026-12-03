@@ -1,5 +1,10 @@
 import { definePluginTool, type PluginToolRegistration } from "@cognia/plugin-sdk"
-import { MAX_STYLED_RANGE_CELLS, type WorkbookOperation } from "./model"
+import {
+  MAX_STYLED_RANGE_CELLS,
+  WORKBOOK_BORDER_STYLES,
+  WORKBOOK_STYLE_LIMITS,
+  type WorkbookOperation,
+} from "./model"
 import { DEFAULT_READ_CELLS, MAX_READ_CELLS } from "./read-range"
 import { createOfficeRuntime, type OfficePluginContext } from "./runtime"
 
@@ -61,6 +66,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           }),
           sessionId: toolCtx.sessionId,
           messageId: toolCtx.messageId,
+          signal: toolCtx.signal,
         }),
     }),
     definePluginTool({
@@ -85,6 +91,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           ...(args as { handle?: string; title?: string }),
           sessionId: toolCtx.sessionId,
           messageId: toolCtx.messageId,
+          signal: toolCtx.signal,
         }),
     }),
     definePluginTool({
@@ -122,15 +129,16 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.applyOperations(
-          args as {
+      execute: async (args, toolCtx) =>
+        runtime.applyOperations({
+          ...(args as {
             artifactId: string
             expectedVersion: number
             operations: WorkbookOperation[]
             changeDescription?: string
-          }
-        ),
+          }),
+          signal: toolCtx.signal,
+        }),
     }),
     definePluginTool({
       name: OFFICE_TOOL_NAMES[4],
@@ -186,7 +194,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         },
         timeoutMs: FILE_DIALOG_TIMEOUT_MS,
       },
-      execute: async (args) => {
+      execute: async (args, toolCtx) => {
         const input = args as {
           artifactId: string
           suggestedName?: string
@@ -195,7 +203,8 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         return runtime.exportXlsx(
           input.artifactId,
           input.suggestedName,
-          input.allowUnsupportedFeatureLoss
+          input.allowUnsupportedFeatureLoss,
+          toolCtx.signal
         )
       },
     }),
@@ -327,6 +336,15 @@ const artifactOnlySchema = {
   additionalProperties: false,
 }
 
+const colorSchema = { type: "string", pattern: "^#?([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$" } as const
+
+const borderEdgeSchema = {
+  type: "object",
+  properties: { style: { enum: WORKBOOK_BORDER_STYLES }, color: colorSchema },
+  required: ["style"],
+  additionalProperties: false,
+} as const
+
 const styleSchema = {
   type: "object",
   properties: {
@@ -336,14 +354,33 @@ const styleSchema = {
       properties: {
         bold: { type: "boolean" },
         italic: { type: "boolean" },
-        color: { type: "string", pattern: "^#?[0-9A-Fa-f]{6,8}$" },
+        color: colorSchema,
+        name: { type: "string", minLength: 1, maxLength: 31, description: "Font family." },
+        size: {
+          type: "number",
+          minimum: WORKBOOK_STYLE_LIMITS.fontSize.min,
+          maximum: WORKBOOK_STYLE_LIMITS.fontSize.max,
+          description: "Points.",
+        },
+        underline: { enum: ["single", "double"] },
+        strike: { type: "boolean" },
       },
       additionalProperties: false,
     },
     fill: {
       type: "object",
-      properties: { color: { type: "string", pattern: "^#?[0-9A-Fa-f]{6,8}$" } },
+      properties: { color: colorSchema },
       required: ["color"],
+      additionalProperties: false,
+    },
+    border: {
+      type: "object",
+      properties: {
+        top: borderEdgeSchema,
+        right: borderEdgeSchema,
+        bottom: borderEdgeSchema,
+        left: borderEdgeSchema,
+      },
       additionalProperties: false,
     },
     alignment: {
@@ -352,6 +389,22 @@ const styleSchema = {
         horizontal: { enum: ["left", "center", "right"] },
         vertical: { enum: ["top", "middle", "bottom"] },
         wrapText: { type: "boolean" },
+        textRotation: {
+          anyOf: [
+            {
+              type: "integer",
+              minimum: WORKBOOK_STYLE_LIMITS.textRotation.min,
+              maximum: WORKBOOK_STYLE_LIMITS.textRotation.max,
+            },
+            { const: "vertical" },
+          ],
+          description: "Degrees counter-clockwise, or vertical for stacked text.",
+        },
+        indent: {
+          type: "integer",
+          minimum: WORKBOOK_STYLE_LIMITS.indent.min,
+          maximum: WORKBOOK_STYLE_LIMITS.indent.max,
+        },
       },
       additionalProperties: false,
     },

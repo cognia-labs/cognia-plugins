@@ -24,6 +24,11 @@ Three layers were replaced, all of them behind `repowiki/host.py`:
 Reading file _contents_ stays local. The host has already ruled on the paths;
 re-fetching a thousand files over RPC would buy latency, not safety.
 
+The system wording of the analysis and question prompts is a Prompt Center
+slot (`ctx.prompts`), resolved before every model call. Without an override
+the text is upstream's; an override never changes the JSON shapes, the
+protocol sentences or the language instruction, which stay in code.
+
 ## Not ported
 
 - The Click CLI and the FastAPI server, with its Vite frontend. Cognia is the
@@ -113,7 +118,10 @@ the host bounds an `onA2UIAction` hook call far below that, so the hook paints
 the button as "Scanning…" (disabled, with a spinner) and returns at once; the
 scan task then repaints every panel open on that wiki with the result, or with
 a "Rescan failed" banner carrying the scan's own error. A second click while a
-scan runs joins it rather than starting another.
+scan runs joins it rather than starting another. A rescan reads the same files
+as the scan it refreshes: the `includedDirs`, `includedFiles`, `excludedDirs` and
+`excludedFiles` rules a scan was given are kept with its wiki snapshot, across
+restarts, and applied again.
 
 Panel state (which wiki and page a panel shows) is kept per surface and is
 dropped when the host destroys the surface (`onA2UISurfaceDestroy`). The
