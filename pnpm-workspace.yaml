@@ -16,8 +16,8 @@ overrides:
   minimatch@5.1.9>brace-expansion: 2.1.7
   minimatch@9.0.9>brace-expansion: 2.1.7
   minimatch@10.2.6>brace-expansion: 5.0.12
-  mermaid: 12.0.0
-  pdfjs-dist: 6.3.289
+  mermaid: 12.3.0
+  pdfjs-dist: 6.5.438
   shell-quote: 1.11.0
   tmp: 0.2.7
   dompurify: ^3.4.12
@@ -45,15 +45,15 @@ overrides:
   "@ai-sdk/cohere": "catalog:"
   "@ai-sdk/amazon-bedrock": "catalog:"
 catalog:
-  zod: 4.6.5
-  ai: 7.0.128
-  "@ai-sdk/provider": 4.0.22
-  "@ai-sdk/openai": 4.0.84
-  "@ai-sdk/anthropic": 4.0.72
-  "@ai-sdk/google": 4.0.88
-  "@ai-sdk/mistral": 4.0.57
-  "@ai-sdk/cohere": 4.0.55
-  "@ai-sdk/amazon-bedrock": 5.0.106
+  zod: 4.6.7
+  ai: 7.0.163
+  "@ai-sdk/provider": 4.0.36
+  "@ai-sdk/openai": 4.0.109
+  "@ai-sdk/anthropic": 4.0.97
+  "@ai-sdk/google": 4.0.112
+  "@ai-sdk/mistral": 4.0.80
+  "@ai-sdk/cohere": 4.0.76
+  "@ai-sdk/amazon-bedrock": 5.0.133
 # Native/binary installers the build and test toolchain needs (same choices as
 # the main Cognia repository).
 allowBuilds:
