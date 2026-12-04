@@ -1,7 +1,0 @@
-{
-  "$comment": "The last revision of the main Cognia repository imported by scripts/sync-from-host.sh, and the filtered commit it produced.",
-  "host": "cognia-labs/cognia",
-  "ref": "dev",
-  "hostRevision": "b031cde631133e046e817f536e8fc85668bf4ec5",
-  "filteredHead": "c6402541dcbbc40b65fdd411f8165fc930d178d8"
-}

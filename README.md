@@ -16,7 +16,7 @@ artifact set that Cognia ships.
   contract into `packages-out/`. A build that reads a file outside this repository fails.
 - **Artifact set.** `pnpm produce` writes the plugin artifact set to `artifact/`: the
   browser built-in bundles and their index, the plugin icons and the desktop-bundled
-  plugins. Cognia consumes this set at build time.
+  plugins. A tagged release publishes it, and Cognia builds from the release it pins.
 
 ## Requirements
 
@@ -37,14 +37,14 @@ installed from that directory.
 
 ## Commands
 
-| Command            | Purpose                                                                  |
-| ------------------ | ------------------------------------------------------------------------ |
-| `pnpm typecheck`   | Type-check the plugin sources                                            |
-| `pnpm test`        | Run the Jest suites                                                      |
-| `pnpm test:node`   | Run the `node:test` suites (tooling and plugin build tests)              |
-| `pnpm test:python` | Run the Python plugin tests against the kit's SDK wheel                  |
-| `pnpm build`       | Build the standalone plugin packages into `packages-out/`                |
-| `pnpm produce`     | Produce the plugin artifact set into `artifact/`                         |
+| Command            | Purpose                                                     |
+| ------------------ | ----------------------------------------------------------- |
+| `pnpm typecheck`   | Type-check the plugin sources                               |
+| `pnpm test`        | Run the Jest suites                                         |
+| `pnpm test:node`   | Run the `node:test` suites (tooling and plugin build tests) |
+| `pnpm test:python` | Run the Python plugin tests against the kit's SDK wheel     |
+| `pnpm build`       | Build the standalone plugin packages into `packages-out/`   |
+| `pnpm produce`     | Produce the plugin artifact set into `artifact/`            |
 
 ## Releases
 
@@ -65,31 +65,29 @@ plugin build is always a new version.
 
 ## Repository layout
 
-| Path                                    | Contents                                                       |
-| --------------------------------------- | -------------------------------------------------------------- |
-| `plugins/`                              | Plugin sources                                                 |
-| `scripts/plugin/`                       | Plugin packager and artifact producer                          |
-| `scripts/*.mjs`                         | Bootstrap, build, test and sync entry points                   |
-| `scripts/build/`                        | Kit tooling installed by the bootstrap (not committed)         |
-| `authoring-kit.lock.json`               | Authoring kit pin                                              |
-| `host-integration-tests.json`           | Tests that run only in the main Cognia repository              |
-| `host-sync.json`, `host-sync-paths.txt` | Synchronization state and the synchronized paths               |
+| Path                          | Contents                                                      |
+| ----------------------------- | ------------------------------------------------------------- |
+| `plugins/`                    | Plugin sources                                                |
+| `scripts/plugin/`             | Plugin packager and artifact producer                         |
+| `scripts/*.mjs`               | Bootstrap, build, test and release entry points               |
+| `scripts/build/`              | Kit tooling installed by the bootstrap (not committed)        |
+| `authoring-kit.lock.json`     | Authoring kit pin                                             |
+| `host-integration-tests.json` | Tests that run only in the main Cognia repository             |
+| `host-sync-paths.txt`         | The paths taken over from the Host, which it mirrors until P5 |
 
 ## Development
 
-Plugin sources are currently maintained in the main Cognia repository and synchronized
-into this repository, with their history, by `scripts/sync-from-host.sh`. Contributions to
-plugin code should be made there. Changes to this repository's own tooling and
-configuration are made here.
+Plugin sources, the producer and the frontend packager are maintained in this repository.
+They were imported from the main Cognia repository with their history; the paths taken over
+are listed in `host-sync-paths.txt`. Changes are made, tested and released here, and reach
+Cognia when it pins the new release in `integrations/cognia-plugins.json`. Until Cognia
+drops its own copy of those paths, `pnpm cognia-plugins:sync-mirror` there mirrors them from
+the pinned revision, and `pnpm cognia-plugins:check` refuses a copy edited in Cognia.
 
-Until Cognia consumes the released set, both repositories produce the set from the same
-plugin sources, so they must resolve the same dependency versions. After every import,
-`scripts/sync-from-host.sh` compares this repository's direct dependencies, overrides,
-catalog and patches with the Host's at the imported revision, and exits with an error
-when they differ (the import stays merged; align the versions in a commit of their own).
-`node scripts/check-host-dependencies.mjs <Cognia checkout>` runs the same comparison.
-`pnpm build` and `pnpm produce` also refuse an install whose esbuild, Tailwind or
-authoring-package dependencies differ from the versions the pinned kit was built with.
+Dependency versions follow the pinned authoring kit: `node scripts/bootstrap.mjs --check`,
+`pnpm build` and `pnpm produce` refuse an install whose esbuild, Tailwind or
+authoring-package dependencies differ from the versions the kit was built with. Cognia's
+build applies the same rule to its own install, so both sides meet at the kit.
 
 Tests that depend on the main repository's modules or runtime are listed in
 `host-integration-tests.json`; they run there and are skipped here.

@@ -1,7 +1,8 @@
-# Paths `scripts/sync-from-host.sh` keeps when it filters the Cognia Host's
-# history (git filter-repo --paths-from-file). Changing this list changes every
-# filtered commit hash, so the next sync no longer fast-forwards: extend it
-# only together with a planned re-import.
+# The paths this repository took over from the Cognia Host, with their history.
+# They are maintained here. Until the Host drops its copies, its
+# `pnpm cognia-plugins:sync-mirror` mirrors exactly these paths from the
+# revision it pins, so a path added here is mirrored from the next pinned
+# release on.
 plugins/
 scripts/plugin/build-frontend-plugins.mjs
 scripts/plugin/build-frontend-plugins.test.mjs

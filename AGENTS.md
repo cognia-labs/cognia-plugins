@@ -2,15 +2,18 @@
 
 Rules for coding agents in this repository. Read `README.md` first.
 
-## Plugin sources are maintained in cognia-labs/cognia
+## Plugin sources live here
 
-The main Cognia repository (the Host) is the source of truth for plugin code; this
-repository imports it. Until that changes:
+This repository is the source of truth for the first-party plugins, their producer and the
+frontend packager. The main Cognia repository (the Host) ships one release of it: it pins a
+tag in `integrations/cognia-plugins.json` and builds from that release's artifact set,
+never from plugin sources.
 
-1. **Never edit an imported file here**: anything under `plugins/` or `scripts/plugin/`,
-   or any path listed in `host-sync-paths.txt`. Make the change in the Host and import it
-   with `scripts/sync-from-host.sh <host checkout> [ref]`. An edit here would make the next
-   import conflict and the produced set differ from the Host's.
+1. **Plugin and producer changes are made, tested and released here.** They reach Cognia
+   when it pins the new release. The Host still keeps a frozen copy of the paths in
+   `host-sync-paths.txt` until it drops them; its `pnpm cognia-plugins:sync-mirror` copies
+   them from the pinned revision, and its `pnpm cognia-plugins:check` refuses a copy that was
+   edited there.
 2. **An environment difference belongs in this repository's own files** (`jest.config.cjs`,
    the Jest setup files, `scripts/*.mjs`, `package.json`), never in a plugin.
 3. **A test that needs the Host** goes in `host-integration-tests.json` with the reason
@@ -18,11 +21,11 @@ repository imports it. Until that changes:
    failure the Host shares; report it instead.
 4. **Do not touch `scripts/build/`.** It holds the kit's tooling, written by
    `node scripts/bootstrap.mjs`.
-5. **Dependency versions follow the Host.** Do not bump a dependency, override, catalog
-   entry or patch here on its own: the produced set would stop matching the Host's. When
-   `scripts/sync-from-host.sh` (or `node scripts/check-host-dependencies.mjs <host
-   checkout>`) reports a difference, align `package.json` and `pnpm-workspace.yaml` with
-   the Host, run `pnpm install`, and commit that separately from the import.
+5. **Dependency versions follow the authoring kit.** The kit records the toolchain and the
+   exact dependency versions its packages were built with; `node scripts/bootstrap.mjs
+--check`, `pnpm build` and `pnpm produce` refuse an install that differs. To move one,
+   rebuild the kit in the Host with the new version, pin it here (below), then align
+   `package.json` and `pnpm-workspace.yaml` and run `pnpm install`.
 
 ## Changing the kit pin
 
