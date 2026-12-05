@@ -383,12 +383,12 @@ packages:
     engines: {node: '>=26.0.0'}
 
   '@cognia/plugin-sdk@file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz':
-    resolution: {integrity: sha512-ezR8Z6dn4tm9hSc+Sxmvu4FlIyrXb45Qiu09aG5OJphMm6bpsixSHzAAL05ABLe94YhtbSCm2jci8AYGnmGJEw==, tarball: file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz}
+    resolution: {integrity: sha512-kRb4Pz9ovZfvuuT2ipj4NPaevd5pED4HhJOxD3q/LmKM4KT8AGtvClJRvUG61ASUVKt/REmdbscCsRk0nl7Z4w==, tarball: file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=26.0.0'}
 
   '@cognia/plugin-ui@file:.vendor/authoring-kit/cognia-plugin-ui-0.2.0.tgz':
-    resolution: {integrity: sha512-PhaLGul+Kzu04j38IJExfQw9VPwXc3nTZvtgZox4YeJ5UNShlg25c8E6Mh1f4Ng+QXtMkzXepgaR+C4y0Wd6dA==, tarball: file:.vendor/authoring-kit/cognia-plugin-ui-0.2.0.tgz}
+    resolution: {integrity: sha512-TTnJU7LEoD67xc6tUmkLtYCV41wVpkzTZGy+pF0x0sLmvQ1q+uV5mujrkv1zAFtuv9XuraJRUyfI0tTi+w8IUw==, tarball: file:.vendor/authoring-kit/cognia-plugin-ui-0.2.0.tgz}
     version: 0.2.0
     engines: {node: '>=26.0.0'}
 
