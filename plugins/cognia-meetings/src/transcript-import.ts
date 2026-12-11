@@ -56,8 +56,7 @@ function parseCueBlocks(
   const items: NormalizedMeetingEventItem[] = []
 
   for (let i = 0; i < blocks.length; i++) {
-    const lines = blocks[i]!
-      .split("\n")
+    const lines = blocks[i]!.split("\n")
       .map((l) => l.trim())
       .filter(Boolean)
     if (lines.length === 0) continue
@@ -72,7 +71,10 @@ function parseCueBlocks(
 
     const startOffset = parseClockToMs(timeMatch[1]!)
     const endOffset = parseClockToMs(timeMatch[2]!)
-    const bodyRaw = lines.slice(timeIdx + 1).join(" ").trim()
+    const bodyRaw = lines
+      .slice(timeIdx + 1)
+      .join(" ")
+      .trim()
     if (!bodyRaw) continue
 
     const { speaker, cleaned } = stripCueTags(bodyRaw)

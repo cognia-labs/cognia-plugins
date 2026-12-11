@@ -58,12 +58,7 @@ function formatCountdown(startAt: number, now: number): string {
   return `${diffMin}m`
 }
 
-export function SchedulePanel({
-  runtime,
-  schedules,
-  connections,
-  onStarted,
-}: SchedulePanelProps) {
+export function SchedulePanel({ runtime, schedules, connections, onStarted }: SchedulePanelProps) {
   const t = usePluginTranslations(PLUGIN_ID)
   const connectedBots = connections.filter((c) => c.status === "connected")
   const [formOpen, setFormOpen] = useState(false)

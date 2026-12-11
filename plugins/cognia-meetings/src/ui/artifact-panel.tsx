@@ -252,11 +252,7 @@ export function ArtifactPanel({
       ) : (
         <div className="flex flex-col gap-2.5">
           {artifacts.map((artifact) => (
-            <ArtifactCard
-              key={artifact.id}
-              artifact={artifact}
-              onJumpToSegment={onJumpToSegment}
-            />
+            <ArtifactCard key={artifact.id} artifact={artifact} onJumpToSegment={onJumpToSegment} />
           ))}
         </div>
       )}

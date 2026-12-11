@@ -99,7 +99,10 @@ export function CaptureBadge({ status }: { status: CaptureStatus }) {
   return (
     <Badge variant={variant} className="gap-1 text-[11px]">
       <Radio
-        className={cn("size-3 shrink-0", status === "live" && "text-emerald-600 dark:text-emerald-400")}
+        className={cn(
+          "size-3 shrink-0",
+          status === "live" && "text-emerald-600 dark:text-emerald-400"
+        )}
         aria-hidden="true"
       />
       <span>{t(`status.capture.${status}`)}</span>
@@ -128,8 +131,7 @@ export function ArtifactBadge({ status }: { status: ArtifactStatus }) {
 
 export function ModeBadge({ mode }: { mode: MeetingMode }) {
   const t = usePluginTranslations(PLUGIN_ID)
-  const Icon =
-    mode === "participant-bot" ? Bot : mode === "artifact-import" ? FileInput : User
+  const Icon = mode === "participant-bot" ? Bot : mode === "artifact-import" ? FileInput : User
   return (
     <Badge variant="outline" className="gap-1 text-[11px] text-muted-foreground">
       <Icon className="size-3 shrink-0" aria-hidden="true" />

@@ -51,7 +51,9 @@ describe("parseMeetingInputOrInvitation", () => {
   it("rejects unsafe schemes, spoofed hosts, and empty input", () => {
     expect(() => parseMeetingInputOrInvitation("")).toThrow(MeetingError)
     expect(() => parseMeetingInputOrInvitation("javascript:alert(1)")).toThrow(MeetingError)
-    expect(() => parseMeetingInputOrInvitation("http://vc.feishu.cn/j/123456789")).toThrow(MeetingError)
+    expect(() => parseMeetingInputOrInvitation("http://vc.feishu.cn/j/123456789")).toThrow(
+      MeetingError
+    )
     expect(() =>
       parseMeetingInputOrInvitation("Topic: Fake\nLink: https://vc.feishu.cn.evil.com/j/123456789")
     ).toThrow(MeetingError)

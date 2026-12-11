@@ -142,7 +142,8 @@ function clientFromContext(
     )
   }
   return new FeishuMeetingClient(
-    (url, init) => context.authenticatedRequest(url, { ...init, connectionRef: context.connection!.ref }),
+    (url, init) =>
+      context.authenticatedRequest(url, { ...init, connectionRef: context.connection!.ref }),
     context.connection.issuer,
     "signal" in context ? context.signal : undefined
   )

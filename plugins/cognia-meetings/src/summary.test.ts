@@ -26,7 +26,9 @@ const baseSession: MeetingSession = {
     unknownSpeakerCount: 1,
     rawBytes: 512,
     gaps: [{ id: "g1", reason: "poll-degraded", fromAt: 100, toAt: 200 }],
-    sharedDocuments: [{ shareId: "sh_1", title: "Spec", observedAt: 150, accessStatus: "unverified" }],
+    sharedDocuments: [
+      { shareId: "sh_1", title: "Spec", observedAt: 150, accessStatus: "unverified" },
+    ],
   },
   createdAt: 1_000,
   updatedAt: 2_000,

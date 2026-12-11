@@ -220,10 +220,14 @@ function classifyFeishuFailure(
     code === 121004 ||
     code === 121005
   ) {
-    return new MeetingError("cursor-expired", "Feishu meeting event cursor expired or is invalid.", {
-      providerCode: code ?? status,
-      requestId,
-    })
+    return new MeetingError(
+      "cursor-expired",
+      "Feishu meeting event cursor expired or is invalid.",
+      {
+        providerCode: code ?? status,
+        requestId,
+      }
+    )
   }
 
   if (
@@ -288,10 +292,7 @@ export function normalizeFeishuEventItem(rawItem: unknown): NormalizedMeetingEve
   if (!item) return null
 
   const eventType =
-    asString(item.event_type) ??
-    asString(item.type) ??
-    asString(item.kind) ??
-    "unknown"
+    asString(item.event_type) ?? asString(item.type) ?? asString(item.kind) ?? "unknown"
 
   const payload = asRecord(item.payload) ?? asRecord(item.data) ?? item
   const speakerObj = asRecord(payload.speaker) ?? asRecord(item.speaker)
@@ -330,8 +331,7 @@ export function normalizeFeishuEventItem(rawItem: unknown): NormalizedMeetingEve
     asNumber(item.create_time) ??
     startTimeMs
 
-  const providerEventId =
-    asString(item.event_id) ?? asString(item.id) ?? asString(payload.event_id)
+  const providerEventId = asString(item.event_id) ?? asString(item.id) ?? asString(payload.event_id)
   const itemKey =
     asString(payload.segment_id) ??
     asString(payload.utterance_id) ??
@@ -343,7 +343,8 @@ export function normalizeFeishuEventItem(rawItem: unknown): NormalizedMeetingEve
     payload.is_final ?? payload.finality ?? item.is_final ?? item.finality
   )
 
-  const shareObj = asRecord(payload.share_content) ?? asRecord(payload.document) ?? asRecord(item.share_content)
+  const shareObj =
+    asRecord(payload.share_content) ?? asRecord(payload.document) ?? asRecord(item.share_content)
   const shareId = asString(shareObj?.share_id) ?? asString(payload.share_id)
   const sharedDoc = shareId
     ? {
@@ -454,7 +455,8 @@ export class FeishuMeetingClient {
       guard.cleanup()
     }
 
-    const rawText = typeof response.data === "string" ? response.data : JSON.stringify(response.data ?? {})
+    const rawText =
+      typeof response.data === "string" ? response.data : JSON.stringify(response.data ?? {})
     const rawBytes = new TextEncoder().encode(rawText).byteLength
     let envelope: FeishuEnvelope<T> | undefined
     if (typeof response.data === "string") {
@@ -467,7 +469,12 @@ export class FeishuMeetingClient {
       envelope = response.data as FeishuEnvelope<T>
     }
 
-    if (response.status < 200 || response.status >= 300 || !envelope || (envelope.code !== undefined && envelope.code !== 0)) {
+    if (
+      response.status < 200 ||
+      response.status >= 300 ||
+      !envelope ||
+      (envelope.code !== undefined && envelope.code !== 0)
+    ) {
       throw classifyFeishuFailure(response.status, envelope, response.headers)
     }
     return { envelope, headers: response.headers, rawBytes }
@@ -490,7 +497,8 @@ export class FeishuMeetingClient {
     )
     const data = asRecord(envelope.data) ?? {}
     const meeting = asRecord(data.meeting) ?? data
-    const meetingId = asString(meeting.id) ?? asString(meeting.meeting_id) ?? asString(data.meeting_id)
+    const meetingId =
+      asString(meeting.id) ?? asString(meeting.meeting_id) ?? asString(data.meeting_id)
     const statusRaw = (asString(data.status) ?? asString(meeting.status) ?? "").toLowerCase()
     const waiting =
       statusRaw.includes("wait") || statusRaw.includes("lobby") || data.in_waiting_room === true
@@ -663,9 +671,12 @@ export class FeishuMeetingClient {
    */
   async getBotInfo(): Promise<FeishuBotInfo> {
     try {
-      const { envelope } = await this.requestJson<Record<string, unknown>>("/open-apis/bot/v3/info", {
-        method: "GET",
-      })
+      const { envelope } = await this.requestJson<Record<string, unknown>>(
+        "/open-apis/bot/v3/info",
+        {
+          method: "GET",
+        }
+      )
       const bot = asRecord(envelope.bot) ?? asRecord(envelope.data) ?? {}
       return {
         appName: asString(bot.app_name),

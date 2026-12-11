@@ -55,11 +55,19 @@ export function AskPanel({ runtime, session, onJumpToSegment }: AskPanelProps) {
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
-  useEffect(() => {
+  // Answers belong to one meeting: switching sessions starts with an empty
+  // history (adjusted while rendering, so the old answers never paint).
+  const [answeredSessionId, setAnsweredSessionId] = useState(session.id)
+  if (answeredSessionId !== session.id) {
+    setAnsweredSessionId(session.id)
     setHistory([])
     setStreamingText("")
     setStreamingQuestion(null)
     setError(null)
+  }
+
+  // A question still streaming for the previous session (or on unmount) is aborted.
+  useEffect(() => {
     return () => {
       abortRef.current?.abort()
     }

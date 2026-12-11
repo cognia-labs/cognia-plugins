@@ -208,11 +208,7 @@ export function ImportTranscriptDialog({
             >
               {t("actions.cancel")}
             </Button>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={submitting || !title.trim() || !preview?.ok}
-            >
+            <Button type="submit" size="sm" disabled={submitting || !title.trim() || !preview?.ok}>
               {submitting ? t("import.importing") : t("import.submit")}
             </Button>
           </DialogFooter>

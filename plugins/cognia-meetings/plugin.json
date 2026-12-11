@@ -13,20 +13,12 @@
   "engines": {
     "cognia": ">=0.1.0"
   },
-  "allowedExternalSchemes": [
-    "feishu",
-    "lark",
-    "zoommtg",
-    "wemeet",
-    "msteams"
-  ],
+  "allowedExternalSchemes": ["feishu", "lark", "zoommtg", "wemeet", "msteams"],
   "networkAccess": {
     "rules": [
       {
         "domain": "open.feishu.cn",
-        "methods": [
-          "POST"
-        ],
+        "methods": ["POST"],
         "paths": [
           "/open-apis/vc/v1/bots/join",
           "/open-apis/vc/v1/bots/leave",
@@ -35,9 +27,7 @@
       },
       {
         "domain": "open.feishu.cn",
-        "methods": [
-          "GET"
-        ],
+        "methods": ["GET"],
         "paths": [
           "/open-apis/vc/v1/bots/events",
           "/open-apis/vc/v1/bots/user_active",
@@ -46,9 +36,7 @@
       },
       {
         "domain": "open.larksuite.com",
-        "methods": [
-          "POST"
-        ],
+        "methods": ["POST"],
         "paths": [
           "/open-apis/vc/v1/bots/join",
           "/open-apis/vc/v1/bots/leave",
@@ -57,9 +45,7 @@
       },
       {
         "domain": "open.larksuite.com",
-        "methods": [
-          "GET"
-        ],
+        "methods": ["GET"],
         "paths": [
           "/open-apis/vc/v1/bots/events",
           "/open-apis/vc/v1/bots/user_active",
@@ -104,24 +90,16 @@
       "availability": "degraded",
       "entrypoint": "src/index.ts",
       "reason": "confidential-exchange-unavailable",
-      "recovery": [
-        "pair-with-desktop",
-        "use-always-on-host"
-      ]
+      "recovery": ["pair-with-desktop", "use-always-on-host"]
     },
     "mobile": {
       "availability": "degraded",
       "entrypoint": "src/index.ts",
       "reason": "confidential-exchange-unavailable",
-      "recovery": [
-        "pair-with-desktop",
-        "use-always-on-host"
-      ]
+      "recovery": ["pair-with-desktop", "use-always-on-host"]
     }
   },
-  "activationEvents": [
-    "startup"
-  ],
+  "activationEvents": ["startup"],
   "dexie": {
     "tables": [
       {
@@ -182,12 +160,8 @@
           "type": "connection",
           "label": "Host Feishu bot connection",
           "service": "auth.feishu",
-          "scopes": [
-            "vc:meeting.bot.join:write"
-          ],
-          "writeScopes": [
-            "vc:meeting.bot.join:write"
-          ],
+          "scopes": ["vc:meeting.bot.join:write"],
+          "writeScopes": ["vc:meeting.bot.join:write"],
           "consumerOperations": {
             "read": [
               "feishu-meetings.fetchPage",
@@ -206,18 +180,9 @@
           }
         }
       ],
-      "allowedOrigins": [
-        "https://open.feishu.cn",
-        "https://open.larksuite.com"
-      ],
-      "limitations": [
-        "audioSend",
-        "audioReceive",
-        "nativePushNotifications"
-      ],
-      "resourceKinds": [
-        "meeting"
-      ],
+      "allowedOrigins": ["https://open.feishu.cn", "https://open.larksuite.com"],
+      "limitations": ["audioSend", "audioReceive", "nativePushNotifications"],
+      "resourceKinds": ["meeting"],
       "healthProvider": {
         "handler": "checkMeetingHealth"
       },
@@ -225,16 +190,12 @@
         {
           "id": "meeting.session.status",
           "label": "Meeting session status changed",
-          "resourceKinds": [
-            "meeting"
-          ]
+          "resourceKinds": ["meeting"]
         },
         {
           "id": "meeting.artifact.ready",
           "label": "Meeting private artifact ready",
-          "resourceKinds": [
-            "meeting"
-          ]
+          "resourceKinds": ["meeting"]
         }
       ],
       "actions": [
@@ -261,9 +222,7 @@
                 "maxLength": 1024
               }
             },
-            "required": [
-              "meetingNumber"
-            ],
+            "required": ["meetingNumber"],
             "additionalProperties": false
           },
           "risk": "write",
@@ -283,9 +242,7 @@
                 "maxLength": 1024
               }
             },
-            "required": [
-              "meetingId"
-            ],
+            "required": ["meetingId"],
             "additionalProperties": false
           },
           "risk": "write",
@@ -314,9 +271,7 @@
                 "maximum": 100
               }
             },
-            "required": [
-              "meetingId"
-            ],
+            "required": ["meetingId"],
             "additionalProperties": false
           },
           "risk": "read",
@@ -336,9 +291,7 @@
                 "maxLength": 1024
               }
             },
-            "required": [
-              "userOpenId"
-            ],
+            "required": ["userOpenId"],
             "additionalProperties": false
           },
           "risk": "read",
@@ -368,10 +321,7 @@
                 "maxLength": 1024
               }
             },
-            "required": [
-              "meetingId",
-              "text"
-            ],
+            "required": ["meetingId", "text"],
             "additionalProperties": false
           },
           "risk": "write",
@@ -402,9 +352,7 @@
       "description": "Read persisted private transcript segments, speaker breakdown, bookmarks, and content gaps for a specific meeting session.",
       "parametersSchema": {
         "type": "object",
-        "required": [
-          "sessionId"
-        ],
+        "required": ["sessionId"],
         "properties": {
           "sessionId": {
             "type": "string",
@@ -427,9 +375,7 @@
       "description": "Read persisted private summary, decisions, action-items, and follow-up draft artifacts with citations for a specific meeting session.",
       "parametersSchema": {
         "type": "object",
-        "required": [
-          "sessionId"
-        ],
+        "required": ["sessionId"],
         "properties": {
           "sessionId": {
             "type": "string",
@@ -444,9 +390,7 @@
       "description": "Validate and classify an official meeting link (Feishu/Lark, Zoom, Tencent Meeting, Teams, Google Meet) and report per-platform capabilities without joining.",
       "parametersSchema": {
         "type": "object",
-        "required": [
-          "url"
-        ],
+        "required": ["url"],
         "properties": {
           "url": {
             "type": "string",
@@ -461,10 +405,7 @@
       "description": "Import an external meeting transcript (WebVTT, SRT, timestamped, or plain speaker lines) into encrypted private storage for summarization and search.",
       "parametersSchema": {
         "type": "object",
-        "required": [
-          "title",
-          "rawText"
-        ],
+        "required": ["title", "rawText"],
         "properties": {
           "title": {
             "type": "string",
@@ -473,13 +414,7 @@
           },
           "provider": {
             "type": "string",
-            "enum": [
-              "feishu",
-              "zoom",
-              "tencent",
-              "teams",
-              "google-meet"
-            ]
+            "enum": ["feishu", "zoom", "tencent", "teams", "google-meet"]
           },
           "rawText": {
             "type": "string",
@@ -511,9 +446,7 @@
       "description": "Export a formatted private Markdown dossier (metadata, notes, bookmarks, summaries, and transcript) for a meeting session.",
       "parametersSchema": {
         "type": "object",
-        "required": [
-          "sessionId"
-        ],
+        "required": ["sessionId"],
         "properties": {
           "sessionId": {
             "type": "string",
@@ -521,10 +454,7 @@
           },
           "locale": {
             "type": "string",
-            "enum": [
-              "en",
-              "zh-CN"
-            ]
+            "enum": ["en", "zh-CN"]
           }
         },
         "additionalProperties": false
@@ -535,9 +465,7 @@
       "description": "Search across all persisted private meeting transcripts by keyword or speaker name and return matching segment citations.",
       "parametersSchema": {
         "type": "object",
-        "required": [
-          "query"
-        ],
+        "required": ["query"],
         "properties": {
           "query": {
             "type": "string",
@@ -577,10 +505,7 @@
         "delaySeconds": 30
       },
       "timeout": 60,
-      "tags": [
-        "meetings",
-        "maintenance"
-      ]
+      "tags": ["meetings", "maintenance"]
     }
   ],
   "configSchema": {
@@ -1241,10 +1166,7 @@
       "description": "Open the Meetings rail workspace.",
       "icon": "Video",
       "slash": "meeting",
-      "surfaces": [
-        "palette",
-        "tray"
-      ]
+      "surfaces": ["palette", "tray"]
     }
   ]
 }

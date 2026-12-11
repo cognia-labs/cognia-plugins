@@ -21,13 +21,7 @@ export const FEISHU_MEETING_WRITE_OPERATIONS = [
 
 export const FEISHU_MEETING_MESSAGE_OPERATIONS = [`${INTEGRATION_ID}.sendText`] as const
 
-export const ALLOWED_EXTERNAL_SCHEMES = [
-  "feishu",
-  "lark",
-  "zoommtg",
-  "wemeet",
-  "msteams",
-] as const
+export const ALLOWED_EXTERNAL_SCHEMES = ["feishu", "lark", "zoommtg", "wemeet", "msteams"] as const
 
 /** Exact Feishu VC reaction emoji keys supported by /open-apis/vc/v1/bots/messages. */
 export const FEISHU_VC_REACTIONS = [

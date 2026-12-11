@@ -58,9 +58,7 @@ beforeAll(() => {
     messages: Object.fromEntries(
       Object.entries(locales).map(([locale, dict]) => [
         locale,
-        Object.fromEntries(
-          Object.entries(dict).map(([k, v]) => [`plugin.${PLUGIN_ID}.${k}`, v])
-        ),
+        Object.fromEntries(Object.entries(dict).map(([k, v]) => [`plugin.${PLUGIN_ID}.${k}`, v])),
       ])
     ),
   })
@@ -92,7 +90,9 @@ describe("MeetingsView UI flows", () => {
     // Quick Paste Bar detects Feishu number & shows both AI Bot and Open Myself buttons.
     const quickBar = screen.getByLabelText(en("quickBar.placeholder"))
     await user.type(quickBar, "123456789")
-    expect(await screen.findByRole("button", { name: en("quickBar.joinAsBot") })).toBeInTheDocument()
+    expect(
+      await screen.findByRole("button", { name: en("quickBar.joinAsBot") })
+    ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: en("quickBar.openMyself") })).toBeInTheDocument()
     await user.clear(quickBar)
 
@@ -289,6 +289,50 @@ describe("MeetingsView UI flows", () => {
     await user.click(screen.getByRole("tab", { name: en("tabs.connections") }))
     expect(await screen.findByText(en("capabilities.title"))).toBeInTheDocument()
     expect(screen.getByText("Acme Corp")).toBeInTheDocument()
+
+    await runtime.dispose()
+  })
+
+  it("shows cross-meeting hits only for a settled search of the current query", async () => {
+    const user = userEvent.setup()
+    const host = createFakeMeetingHost()
+    const runtime = new MeetingRuntime(host.ctx)
+    await runtime.importTranscriptSession({
+      title: "Platform Architecture Review",
+      provider: "zoom",
+      rawText: "Alice: We decided to migrate to container queries.",
+    })
+    setActiveMeetingState(host.ctx, runtime)
+
+    render(<MeetingsView pluginId={PLUGIN_ID} viewId="meetings-main" />)
+    const search = await screen.findByLabelText(en("sessions.searchPlaceholder"))
+    const searching = () => screen.queryByText(en("search.searching"))
+    const hitsTitle = (count: number) =>
+      screen.queryByText(en("search.transcriptHitsTitle").replace("{count}", String(count)))
+
+    await user.type(search, "container")
+    expect(searching()).toBeInTheDocument()
+    expect(await screen.findByText(/Transcript Matches \(1\)/)).toBeInTheDocument()
+    expect(searching()).not.toBeInTheDocument()
+
+    // Under two characters there is no search and no hit list.
+    await user.clear(search)
+    await user.type(search, "c")
+    expect(searching()).not.toBeInTheDocument()
+    expect(hitsTitle(1)).not.toBeInTheDocument()
+
+    // A failed search settles with no hits instead of searching forever.
+    const failing = jest
+      .spyOn(runtime, "searchTranscripts")
+      .mockRejectedValue(new Error("index busy"))
+    await user.clear(search)
+    await user.type(search, "queries")
+    expect(searching()).toBeInTheDocument()
+    await waitFor(() => expect(searching()).not.toBeInTheDocument())
+    expect(failing).toHaveBeenCalledWith("queries", 15)
+    expect(hitsTitle(1)).not.toBeInTheDocument()
+    expect(hitsTitle(0)).not.toBeInTheDocument()
+    failing.mockRestore()
 
     await runtime.dispose()
   })

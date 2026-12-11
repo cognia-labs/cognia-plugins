@@ -107,10 +107,12 @@ export interface FakeMeetingHost {
   emitConnectionChange: (event: AuthConnectionChangeEvent) => void
 }
 
-export function createFakeMeetingHost(options: {
-  connections?: Array<AuthConnectionMetadata & { method?: string }>
-  config?: Record<string, unknown>
-} = {}): FakeMeetingHost {
+export function createFakeMeetingHost(
+  options: {
+    connections?: Array<AuthConnectionMetadata & { method?: string }>
+    config?: Record<string, unknown>
+  } = {}
+): FakeMeetingHost {
   const { dexie } = makeMemoryDexie()
   const secrets = new Map<string, string>()
   const connections: Array<AuthConnectionMetadata & { method?: string }> = options.connections ?? [
@@ -201,13 +203,12 @@ export function createFakeMeetingHost(options: {
               return true
             })
         ),
-        get: jest.fn(
-          async (req?: { principalKind?: string; method?: string; service?: string }) =>
-            connections.find((c) => {
-              if (req?.principalKind && c.principalKind !== req.principalKind) return false
-              if (req?.method && c.method !== req.method) return false
-              return c.status === "connected"
-            })
+        get: jest.fn(async (req?: { principalKind?: string; method?: string; service?: string }) =>
+          connections.find((c) => {
+            if (req?.principalKind && c.principalKind !== req.principalKind) return false
+            if (req?.method && c.method !== req.method) return false
+            return c.status === "connected"
+          })
         ),
         requestGrant: requestGrantMock,
         onDidChange: jest.fn((listener: (event: AuthConnectionChangeEvent) => void) => {
@@ -258,16 +259,20 @@ export function createFakeMeetingHost(options: {
       navigate: jest.fn(() => true),
     },
     agent: {
-      registerTool: jest.fn((tool: { name: string; execute: (a: Record<string, unknown>) => Promise<unknown> }) => {
-        registeredTools.set(tool.name, { execute: tool.execute })
-        return () => registeredTools.delete(tool.name)
-      }),
+      registerTool: jest.fn(
+        (tool: { name: string; execute: (a: Record<string, unknown>) => Promise<unknown> }) => {
+          registeredTools.set(tool.name, { execute: tool.execute })
+          return () => registeredTools.delete(tool.name)
+        }
+      ),
     },
     commands: {
-      registerSlashCommand: jest.fn((cmd: { id: string; handler: (a: string) => Promise<unknown> }) => {
-        registeredCommands.set(cmd.id, { handler: cmd.handler })
-        return () => registeredCommands.delete(cmd.id)
-      }),
+      registerSlashCommand: jest.fn(
+        (cmd: { id: string; handler: (a: string) => Promise<unknown> }) => {
+          registeredCommands.set(cmd.id, { handler: cmd.handler })
+          return () => registeredCommands.delete(cmd.id)
+        }
+      ),
     },
     artifact: {
       createArtifact: createArtifactMock,

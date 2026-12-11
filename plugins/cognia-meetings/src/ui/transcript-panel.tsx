@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   Check,
@@ -120,33 +120,39 @@ export function TranscriptPanel({
     })
   }, [segments, query, bookmarkedOnly, selectedSpeakerKey])
 
-  // P1-5: Only clear hiding filters & scroll when a fresh jump request is pending,
-  // so normal user typing in search/filters afterwards is never overwritten.
-  const pendingJumpRef = useRef<string | null>(null)
-  useEffect(() => {
-    pendingJumpRef.current = highlightedSegmentId ?? null
-  }, [highlightedSegmentId, highlightSeq])
-
-  useEffect(() => {
-    const targetId = pendingJumpRef.current
-    if (!targetId || !segments) return
-    const existsInAll = segments.some((s) => s.id === targetId)
-    if (!existsInAll) return
-
-    const visibleNow = filtered.some((s) => s.id === targetId)
-    if (!visibleNow) {
+  // P1-5: each jump request (a new highlightedSegmentId/highlightSeq) reveals its
+  // segment once: the filters hiding it are cleared, then it is scrolled to.
+  // Typing into the search or filters afterwards is never overwritten. The
+  // request and the filter clearing are adjusted while rendering; only the
+  // scroll, a DOM effect, runs after commit.
+  const [jumpRequest, setJumpRequest] = useState({
+    id: highlightedSegmentId ?? null,
+    seq: highlightSeq,
+  })
+  const [pendingReveal, setPendingReveal] = useState<string | null>(highlightedSegmentId ?? null)
+  const [scrollTarget, setScrollTarget] = useState<{ id: string } | null>(null)
+  if (jumpRequest.id !== (highlightedSegmentId ?? null) || jumpRequest.seq !== highlightSeq) {
+    setJumpRequest({ id: highlightedSegmentId ?? null, seq: highlightSeq })
+    setPendingReveal(highlightedSegmentId ?? null)
+  }
+  if (pendingReveal && segments?.some((s) => s.id === pendingReveal)) {
+    if (filtered.some((s) => s.id === pendingReveal)) {
+      setPendingReveal(null)
+      setScrollTarget({ id: pendingReveal })
+    } else {
       if (query) setQuery("")
       if (bookmarkedOnly) setBookmarkedOnly(false)
       if (selectedSpeakerKey) setSelectedSpeakerKey(null)
-      return
     }
+  }
 
-    const el = typeof document !== "undefined" ? document.getElementById(targetId) : null
+  useEffect(() => {
+    if (!scrollTarget) return
+    const el = typeof document !== "undefined" ? document.getElementById(scrollTarget.id) : null
     if (el && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ behavior: "smooth", block: "center" })
     }
-    pendingJumpRef.current = null
-  }, [highlightedSegmentId, highlightSeq, segments, filtered, query, bookmarkedOnly, selectedSpeakerKey])
+  }, [scrollTarget])
 
   const commitRename = async (speakerId: string | undefined, currentDisplayName: string) => {
     const trimmed = renameDraft.trim()
@@ -286,7 +292,10 @@ export function TranscriptPanel({
                           >
                             <Avatar className="size-5 shrink-0">
                               <AvatarFallback
-                                className={cn("text-[9px] font-semibold", speakerToneClass(stat.key))}
+                                className={cn(
+                                  "text-[9px] font-semibold",
+                                  speakerToneClass(stat.key)
+                                )}
                               >
                                 {speakerInitials(stat.displayName)}
                               </AvatarFallback>
@@ -347,10 +356,7 @@ export function TranscriptPanel({
           className="h-8 shrink-0 gap-1 px-2 text-xs"
           onClick={() => setBookmarkedOnly((v) => !v)}
         >
-          <Star
-            className={cn("size-3", bookmarkedOnly && "fill-current")}
-            aria-hidden="true"
-          />
+          <Star className={cn("size-3", bookmarkedOnly && "fill-current")} aria-hidden="true" />
           <span className="tabular-nums">{bookmarkedCount}</span>
         </Button>
         {selectedSpeakerKey && (

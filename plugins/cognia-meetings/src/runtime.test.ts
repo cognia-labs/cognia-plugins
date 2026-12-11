@@ -14,7 +14,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
           headers: { "x-tt-logid": "req_join" },
           data: {
             code: 0,
-            data: { meeting: { id: "7453201511283036672", meeting_no: "123456789", topic: "Standup" } },
+            data: {
+              meeting: { id: "7453201511283036672", meeting_no: "123456789", topic: "Standup" },
+            },
           },
         }
       }
@@ -100,7 +102,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
           data: {
             code: 0,
             data: {
-              items: [{ meeting_id: "7453201511283036999", meeting_no: "123456789", topic: "Recovered" }],
+              items: [
+                { meeting_id: "7453201511283036999", meeting_no: "123456789", topic: "Recovered" },
+              ],
             },
           },
         }
@@ -145,21 +149,23 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     const host = createFakeMeetingHost()
     let resolveJoin!: (value: unknown) => void
     const leaveCalls: string[] = []
-    host.requestMock.mockImplementation(async (_accountId: string, url: string, init?: { body?: string }) => {
-      if (url.includes("/open-apis/bot/v3/info")) {
-        return { status: 200, headers: {}, data: { code: 0, bot: { app_name: "Bot" } } }
-      }
-      if (url.includes("/open-apis/vc/v1/bots/join")) {
-        return new Promise((resolve) => {
-          resolveJoin = resolve
-        })
-      }
-      if (url.includes("/open-apis/vc/v1/bots/leave")) {
-        leaveCalls.push(String(init?.body ?? ""))
+    host.requestMock.mockImplementation(
+      async (_accountId: string, url: string, init?: { body?: string }) => {
+        if (url.includes("/open-apis/bot/v3/info")) {
+          return { status: 200, headers: {}, data: { code: 0, bot: { app_name: "Bot" } } }
+        }
+        if (url.includes("/open-apis/vc/v1/bots/join")) {
+          return new Promise((resolve) => {
+            resolveJoin = resolve
+          })
+        }
+        if (url.includes("/open-apis/vc/v1/bots/leave")) {
+          leaveCalls.push(String(init?.body ?? ""))
+          return { status: 200, headers: {}, data: { code: 0, data: {} } }
+        }
         return { status: 200, headers: {}, data: { code: 0, data: {} } }
       }
-      return { status: 200, headers: {}, data: { code: 0, data: {} } }
-    })
+    )
 
     const runtime = new MeetingRuntime(host.ctx, {
       setTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
@@ -199,7 +205,11 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
         return { status: 200, headers: {}, data: { code: 0, bot: { app_name: "Bot" } } }
       }
       if (url.includes("/open-apis/vc/v1/bots/join")) {
-        return { status: 200, headers: {}, data: { code: 0, data: { meeting: { id: "7453201511283036111" } } } }
+        return {
+          status: 200,
+          headers: {},
+          data: { code: 0, data: { meeting: { id: "7453201511283036111" } } },
+        }
       }
       if (url.includes("/open-apis/vc/v1/bots/leave")) {
         return { status: 503, headers: {}, data: { code: 503, msg: "service unavailable" } }
@@ -259,7 +269,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     })
     expect(opened.dispatched).toBe(true)
     expect(opened.hasEmbeddedPasswordHint).toBe(true)
-    expect(host.openExternalUrlMock).toHaveBeenCalledWith("zoommtg://zoom.us/join?confno=81234567890")
+    expect(host.openExternalUrlMock).toHaveBeenCalledWith(
+      "zoommtg://zoom.us/join?confno=81234567890"
+    )
     expect(opened.session.personalEvidence).toBe("opened")
     expect(opened.session.ref.officialUrl).toBe("https://us02web.zoom.us/j/81234567890")
 
@@ -268,7 +280,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
 
     // Fallback when opener returns false -> guided.
     host.openExternalUrlMock.mockResolvedValue(false)
-    const guided = await runtime.openPersonalEntry({ target: "https://meet.google.com/abc-defg-hij" })
+    const guided = await runtime.openPersonalEntry({
+      target: "https://meet.google.com/abc-defg-hij",
+    })
     expect(guided.dispatched).toBe(false)
     expect(guided.session.personalEvidence).toBe("guided")
 
@@ -281,14 +295,18 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
   })
 
   it("imports external transcripts, supports bookmarks, private notes, 4 AI lenses, deadline extension, reactions, and workspace export", async () => {
-    let clock = 10_000_000
+    const clock = 10_000_000
     const host = createFakeMeetingHost({ config: { allowSendText: true } })
     host.requestMock.mockImplementation(async (_accountId: string, url: string) => {
       if (url.includes("/open-apis/bot/v3/info")) {
         return { status: 200, headers: {}, data: { code: 0, bot: { app_name: "Bot" } } }
       }
       if (url.includes("/open-apis/vc/v1/bots/join")) {
-        return { status: 200, headers: {}, data: { code: 0, data: { meeting: { id: "7453201511283036555" } } } }
+        return {
+          status: 200,
+          headers: {},
+          data: { code: 0, data: { meeting: { id: "7453201511283036555" } } },
+        }
       }
       if (url.includes("/open-apis/vc/v1/bots/messages")) {
         return { status: 200, headers: {}, data: { code: 0, data: { message_id: "msg_react_1" } } }
@@ -306,7 +324,8 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     const imported = await runtime.importTranscriptSession({
       title: "Zoom Architecture Sync",
       provider: "zoom",
-      rawText: "WEBVTT\n\n00:00:02.000 --> 00:00:06.000\n<v Alice>We decided to keep meetings as a standalone plugin.</v>",
+      rawText:
+        "WEBVTT\n\n00:00:02.000 --> 00:00:06.000\n<v Alice>We decided to keep meetings as a standalone plugin.</v>",
       sourceLabel: "zoom-recording.vtt",
     })
     expect(imported.format).toBe("webvtt")
@@ -345,7 +364,7 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
   })
 
   it("manages upcoming schedules: notifies within 5m, expires missed (>10m) without late join, and starts on demand", async () => {
-    let clock = 1_700_000_000_000
+    const clock = 1_700_000_000_000
     const host = createFakeMeetingHost()
     const runtime = new MeetingRuntime(host.ctx, { now: () => clock })
 
@@ -487,7 +506,10 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
       setTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
       clearTimer: () => {},
     })
-    const c2 = await rt2.createBotSession({ target: "123456789", connectionRef: "conn_feishu_bot_1" })
+    const c2 = await rt2.createBotSession({
+      target: "123456789",
+      connectionRef: "conn_feishu_bot_1",
+    })
     await rt2.joinSession(c2.id)
     await rt2.dispose({ leaveActive: false })
 
@@ -518,7 +540,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
           headers: {},
           data: {
             code: 0,
-            data: { meeting: { id: "7453201511283037777", meeting_no: "123456789", topic: "Drift" } },
+            data: {
+              meeting: { id: "7453201511283037777", meeting_no: "123456789", topic: "Drift" },
+            },
           },
         }
       }
@@ -544,26 +568,28 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
   it("P1-8: prevents orphan PIN on duplicate requestId, fences immediately on connection change, and best-effort leaves on dispose", async () => {
     const host = createFakeMeetingHost()
     const leaveCalls: string[] = []
-    host.requestMock.mockImplementation(async (_accountId: string, url: string, init?: { body?: string }) => {
-      if (url.includes("/open-apis/bot/v3/info")) {
-        return { status: 200, headers: {}, data: { code: 0, bot: { app_name: "Bot" } } }
-      }
-      if (url.includes("/open-apis/vc/v1/bots/join")) {
-        return {
-          status: 200,
-          headers: {},
-          data: {
-            code: 0,
-            data: { meeting: { id: "7453201511283038888", meeting_no: "123456789" } },
-          },
+    host.requestMock.mockImplementation(
+      async (_accountId: string, url: string, init?: { body?: string }) => {
+        if (url.includes("/open-apis/bot/v3/info")) {
+          return { status: 200, headers: {}, data: { code: 0, bot: { app_name: "Bot" } } }
         }
-      }
-      if (url.includes("/open-apis/vc/v1/bots/leave")) {
-        leaveCalls.push(init?.body ?? "")
+        if (url.includes("/open-apis/vc/v1/bots/join")) {
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              code: 0,
+              data: { meeting: { id: "7453201511283038888", meeting_no: "123456789" } },
+            },
+          }
+        }
+        if (url.includes("/open-apis/vc/v1/bots/leave")) {
+          leaveCalls.push(init?.body ?? "")
+          return { status: 200, headers: {}, data: { code: 0, data: {} } }
+        }
         return { status: 200, headers: {}, data: { code: 0, data: {} } }
       }
-      return { status: 200, headers: {}, data: { code: 0, data: {} } }
-    })
+    )
 
     const runtime = new MeetingRuntime(host.ctx, {
       setTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
@@ -647,7 +673,12 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     host.aiChatMock.mockImplementationOnce(async function* () {
       yield {
         content: JSON.stringify([
-          { text: "Deploy meeting plugin", owner: "Dana", dueDate: "Monday", sourceSegmentId: segs[0]!.id },
+          {
+            text: "Deploy meeting plugin",
+            owner: "Dana",
+            dueDate: "Monday",
+            sourceSegmentId: segs[0]!.id,
+          },
         ]),
         finishReason: "stop" as const,
       }

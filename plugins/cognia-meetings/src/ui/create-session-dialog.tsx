@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type FormEvent } from "react"
+import { useState, type FormEvent } from "react"
 import { Bot, ChevronDown } from "lucide-react"
 import { usePluginTranslations } from "@cognia/plugin-sdk/api/i18n"
 import {
@@ -66,15 +66,25 @@ export function CreateSessionDialog({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!open) return
-    if (initialTarget !== undefined) setTarget(initialTarget)
-    if (initialTopic !== undefined) setTopic(initialTopic)
-    if (initialPassword !== undefined) {
-      setPassword(initialPassword)
-      if (initialPassword) setAdvancedOpen(true)
+  // Opening the dialog, or new prefill values while it is open (a pasted
+  // invitation), fills the form from them; adjusted while rendering.
+  const [prefill, setPrefill] = useState({ open, initialTarget, initialTopic, initialPassword })
+  if (
+    prefill.open !== open ||
+    prefill.initialTarget !== initialTarget ||
+    prefill.initialTopic !== initialTopic ||
+    prefill.initialPassword !== initialPassword
+  ) {
+    setPrefill({ open, initialTarget, initialTopic, initialPassword })
+    if (open) {
+      if (initialTarget !== undefined) setTarget(initialTarget)
+      if (initialTopic !== undefined) setTopic(initialTopic)
+      if (initialPassword !== undefined) {
+        setPassword(initialPassword)
+        if (initialPassword) setAdvancedOpen(true)
+      }
     }
-  }, [open, initialTarget, initialTopic, initialPassword])
+  }
 
   const effectiveRef = connectionRef || connectedBots[0]?.ref || ""
 

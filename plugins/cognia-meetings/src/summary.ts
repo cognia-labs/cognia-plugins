@@ -1,8 +1,4 @@
-import {
-  wrapUntrustedContent,
-  type AIChatMessage,
-  type PluginContext,
-} from "@cognia/plugin-sdk"
+import { wrapUntrustedContent, type AIChatMessage, type PluginContext } from "@cognia/plugin-sdk"
 import {
   MeetingError,
   type ArtifactCitation,

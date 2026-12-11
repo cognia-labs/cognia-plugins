@@ -1,10 +1,7 @@
 export type MeetingProviderId = "feishu" | "zoom" | "tencent" | "teams" | "google-meet"
 
 export type MeetingMode =
-  | "participant-bot"
-  | "personal-entry"
-  | "content-stream"
-  | "artifact-import"
+  "participant-bot" | "personal-entry" | "content-stream" | "artifact-import"
 
 export type CapabilitySupport = "supported" | "unsupported" | "unverified"
 
@@ -40,11 +37,7 @@ export type CaptureStatus = "idle" | "catching-up" | "live" | "degraded" | "stop
 export type ArtifactStatus = "none" | "pending" | "generating" | "ready" | "partial" | "failed"
 
 export type PersonalEntryEvidence =
-  | "none"
-  | "opened"
-  | "guided"
-  | "user-confirmed"
-  | "provider-confirmed"
+  "none" | "opened" | "guided" | "user-confirmed" | "provider-confirmed"
 
 export type MeetingErrorCode =
   | "unsupported-capability"
@@ -304,12 +297,7 @@ export interface MeetingArtifact {
   updatedAt: number
 }
 
-export type ScheduledMeetingStatus =
-  | "upcoming"
-  | "notified"
-  | "started"
-  | "expired"
-  | "cancelled"
+export type ScheduledMeetingStatus = "upcoming" | "notified" | "started" | "expired" | "cancelled"
 
 export interface ScheduledMeeting {
   id: string

@@ -1,11 +1,6 @@
 import type { PluginContext } from "@cognia/plugin-sdk"
 import { formatSegmentTime } from "./summary"
-import type {
-  MeetingArtifact,
-  MeetingSession,
-  SpeakerStat,
-  TranscriptSegment,
-} from "./types"
+import type { MeetingArtifact, MeetingSession, SpeakerStat, TranscriptSegment } from "./types"
 
 /** Compute per-speaker talk share statistics for the interactive transcript breakdown. */
 export function computeSpeakerStats(segments: readonly TranscriptSegment[]): SpeakerStat[] {

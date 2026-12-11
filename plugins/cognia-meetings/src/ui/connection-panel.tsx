@@ -185,7 +185,9 @@ export function ConnectionPanel({
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-1">
-                    <dt className="truncate text-muted-foreground">{t("capabilities.col.audio")}</dt>
+                    <dt className="truncate text-muted-foreground">
+                      {t("capabilities.col.audio")}
+                    </dt>
                     <dd>
                       <CapabilityBadge support={cap.sendAudio} />
                     </dd>

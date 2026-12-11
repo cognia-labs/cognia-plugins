@@ -101,7 +101,9 @@ export function ActiveMeetingBanner({ runtime, session, onOpen }: ActiveMeetingB
         {isLive && (
           <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
             <Progress value={capPercent} className="h-1 flex-1" />
-            <span className="tabular-nums">{t("banner.capacityUsed", { percent: capPercent })}</span>
+            <span className="tabular-nums">
+              {t("banner.capacityUsed", { percent: capPercent })}
+            </span>
           </div>
         )}
       </CardContent>

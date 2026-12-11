@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useLiveQuery } from "@cognia/plugin-ui"
 import {
   getActiveMeetingState,
@@ -68,33 +68,69 @@ export function useMeetingOperations(
   )
 }
 
-export function useFeishuBotConnections(runtime: MeetingRuntime | null) {
-  const [connections, setConnections] = useState<BotConnectionSummary[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+interface SettledBotConnections {
+  runtime: MeetingRuntime
+  connections: BotConnectionSummary[]
+  error: string | null
+}
 
-  const refresh = useCallback(async () => {
-    if (!runtime) {
-      setConnections([])
-      return
-    }
-    setLoading(true)
-    setError(null)
-    try {
-      const list = await runtime.listBotConnections()
-      setConnections(list)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
+function settleBotConnections(
+  runtime: MeetingRuntime,
+  attempt: Promise<BotConnectionSummary[]>
+): Promise<(previous: SettledBotConnections | null) => SettledBotConnections> {
+  return attempt.then(
+    (connections) => () => ({ runtime, connections, error: null }),
+    (err: unknown) => (previous) => ({
+      runtime,
+      // A failed read keeps what this runtime last listed.
+      connections: previous?.runtime === runtime ? previous.connections : [],
+      error: err instanceof Error ? err.message : String(err),
+    })
+  )
+}
+
+/**
+ * The Feishu bot connections of the active runtime. The list is read when the
+ * runtime changes and on `refresh()`; state only changes once a read settles,
+ * and a read for a runtime that is no longer active is dropped.
+ */
+export function useFeishuBotConnections(runtime: MeetingRuntime | null) {
+  const [settled, setSettled] = useState<SettledBotConnections | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const runtimeRef = useRef(runtime)
+  useEffect(() => {
+    runtimeRef.current = runtime
   }, [runtime])
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (!runtime) return
+    let alive = true
+    void settleBotConnections(runtime, runtime.listBotConnections()).then((next) => {
+      if (alive) setSettled(next)
+    })
+    return () => {
+      alive = false
+    }
+  }, [runtime])
 
-  return { connections, loading, error, refresh }
+  const refresh = useCallback(async () => {
+    if (!runtime) return
+    setRefreshing(true)
+    try {
+      const next = await settleBotConnections(runtime, runtime.listBotConnections())
+      if (runtimeRef.current === runtime) setSettled(next)
+    } finally {
+      setRefreshing(false)
+    }
+  }, [runtime])
+
+  const current = runtime && settled?.runtime === runtime ? settled : null
+  return {
+    connections: current?.connections ?? [],
+    loading: refreshing || (runtime !== null && current === null),
+    error: refreshing ? null : (current?.error ?? null),
+    refresh,
+  }
 }
 
 /** Formats elapsed seconds as `MM:SS` or `HH:MM:SS` for live sessions. */

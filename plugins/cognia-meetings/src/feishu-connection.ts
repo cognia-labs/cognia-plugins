@@ -158,7 +158,10 @@ export async function connectAndGrantFeishuBot(
  */
 export async function ensureIntegrationAccountForBot(
   ctx: FeishuMeetingConnectionHost,
-  connection: Pick<ExtendedAuthConnectionMetadata, "ref" | "providerId" | "accountLabel" | "principalKind">
+  connection: Pick<
+    ExtendedAuthConnectionMetadata,
+    "ref" | "providerId" | "accountLabel" | "principalKind"
+  >
 ): Promise<string> {
   if (connection.principalKind !== "bot") {
     throw new MeetingError("principal-mismatch", "Meeting bot account requires a bot connection.")

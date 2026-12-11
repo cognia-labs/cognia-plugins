@@ -182,9 +182,7 @@ describe("MeetingStore: transactional page commit, stop race fence, caps, retent
     const segs = await store.listSegments("mtg_1")
     expect(segs).toHaveLength(2)
     expect(segs.some((s) => s.text === "Revised final text" && s.finality === "final")).toBe(true)
-    expect(
-      segs.some((s) => s.text === "Second distinct utterance without revision key")
-    ).toBe(true)
+    expect(segs.some((s) => s.text === "Second distinct utterance without revision key")).toBe(true)
   })
 
   it("enforces raw byte cap cleanly, blocks quarantined bot creation, and prunes only expired terminal data", async () => {

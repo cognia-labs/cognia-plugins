@@ -10,11 +10,7 @@ import type { AuthConnectionMetadata, AuthConnectionRef, PluginContext } from "@
 
 export type ConnectionPrincipalKind = "user" | "bot" | "service"
 export type ConnectionAuthMethod =
-  | "oauth-pkce"
-  | "oauth-confidential"
-  | "client-credentials"
-  | "device-code"
-  | "api-key"
+  "oauth-pkce" | "oauth-confidential" | "client-credentials" | "device-code" | "api-key"
 
 export interface FilteredConnectionQuery {
   providerId?: string

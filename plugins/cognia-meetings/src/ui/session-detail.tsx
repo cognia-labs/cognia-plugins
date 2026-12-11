@@ -143,7 +143,9 @@ export function SessionDetail({
         saveTimerRef.current = null
       }
       if (dirtyRef.current) {
-        void runtime.updateNotes(sessionIdRef.current, latestDraftRef.current).catch(() => undefined)
+        void runtime
+          .updateNotes(sessionIdRef.current, latestDraftRef.current)
+          .catch(() => undefined)
       }
       sessionIdRef.current = session.id
       dirtyRef.current = false
@@ -172,18 +174,24 @@ export function SessionDetail({
         saveTimerRef.current = null
       }
       if (dirtyRef.current) {
-        void runtime.updateNotes(sessionIdRef.current, latestDraftRef.current).catch(() => undefined)
+        void runtime
+          .updateNotes(sessionIdRef.current, latestDraftRef.current)
+          .catch(() => undefined)
       }
     }
   }, [runtime])
 
-  useEffect(() => {
+  // A new segment to open at (a search hit while this session is shown) opens
+  // the transcript there; the initial one is already in the state above.
+  const [openedAtSegmentId, setOpenedAtSegmentId] = useState(initialHighlightedSegmentId)
+  if (openedAtSegmentId !== initialHighlightedSegmentId) {
+    setOpenedAtSegmentId(initialHighlightedSegmentId)
     if (initialHighlightedSegmentId) {
       setTab("transcript")
       setHighlightedSegmentId(initialHighlightedSegmentId)
       setHighlightSeq((n) => n + 1)
     }
-  }, [initialHighlightedSegmentId])
+  }
 
   const persistNotesNow = useCallback(
     async (value: string, showFeedback = false) => {
@@ -674,18 +682,12 @@ export function SessionDetail({
             highlightedSegmentId={highlightedSegmentId}
             highlightSeq={highlightSeq}
             onToggleBookmark={(segmentId) => runtime.toggleSegmentBookmark(segmentId)}
-            onRenameSpeaker={(match, newName) =>
-              runtime.renameSpeaker(session.id, match, newName)
-            }
+            onRenameSpeaker={(match, newName) => runtime.renameSpeaker(session.id, match, newName)}
           />
         </TabsContent>
 
         <TabsContent value="ask" className="mt-2.5">
-          <AskPanel
-            runtime={runtime}
-            session={session}
-            onJumpToSegment={handleJumpToSegment}
-          />
+          <AskPanel runtime={runtime} session={session} onJumpToSegment={handleJumpToSegment} />
         </TabsContent>
 
         <TabsContent value="summary" className="mt-2.5">

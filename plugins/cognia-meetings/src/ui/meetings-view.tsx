@@ -36,6 +36,7 @@ import { PLUGIN_ID } from "../env"
 import { parseMeetingInputOrInvitation } from "../invite-parser"
 import { isActiveOrUnresolvedAttendance, isQuarantinedAttendance } from "../state-machine"
 import { formatSegmentTime } from "../summary"
+import type { MeetingRuntime } from "../runtime"
 import type { MeetingSession, TranscriptSearchHit } from "../types"
 import { ActiveMeetingBanner } from "./active-banner"
 import { ConnectionPanel } from "./connection-panel"
@@ -113,7 +114,7 @@ function SessionListItem({
             <span className="truncate font-mono text-[10px]">
               {session.ref.number
                 ? `#${session.ref.number}`
-                : session.ref.importSource ?? session.ref.officialUrl ?? ""}
+                : (session.ref.importSource ?? session.ref.officialUrl ?? "")}
             </span>
             <span className="shrink-0 tabular-nums">
               {session.coverage.segmentCount > 0
@@ -149,8 +150,11 @@ export function MeetingsView(_props: PluginViewProps) {
   const [quickBusy, setQuickBusy] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [filter, setFilter] = useState<SessionFilter>("all")
-  const [transcriptHits, setTranscriptHits] = useState<TranscriptSearchHit[]>([])
-  const [searchingHits, setSearchingHits] = useState(false)
+  const [transcriptSearch, setTranscriptSearch] = useState<{
+    runtime: MeetingRuntime
+    term: string
+    hits: TranscriptSearchHit[]
+  } | null>(null)
 
   const quickParsed = useMemo(() => {
     const trimmed = quickInput.trim()
@@ -163,34 +167,30 @@ export function MeetingsView(_props: PluginViewProps) {
     }
   }, [quickInput])
 
-  // Debounced cross-meeting transcript search
+  // Debounced cross-meeting transcript search. Only a settled search sets
+  // state; whether one is pending is derived from the query it answered.
+  const searchTerm = searchQuery.trim()
+  const searchable = runtime !== null && searchTerm.length >= 2
   useEffect(() => {
-    const q = searchQuery.trim()
-    if (!runtime || q.length < 2) {
-      setTranscriptHits([])
-      setSearchingHits(false)
-      return
-    }
+    if (!runtime || searchTerm.length < 2) return
     let alive = true
-    setSearchingHits(true)
     const timer = setTimeout(() => {
       void runtime
-        .searchTranscripts(q, 15)
+        .searchTranscripts(searchTerm, 15)
+        .catch((): TranscriptSearchHit[] => [])
         .then((hits) => {
-          if (alive) setTranscriptHits(hits)
-        })
-        .catch(() => {
-          if (alive) setTranscriptHits([])
-        })
-        .finally(() => {
-          if (alive) setSearchingHits(false)
+          if (alive) setTranscriptSearch({ runtime, term: searchTerm, hits })
         })
     }, 150)
     return () => {
       alive = false
       clearTimeout(timer)
     }
-  }, [runtime, searchQuery])
+  }, [runtime, searchTerm])
+  const searchOfRuntime = transcriptSearch?.runtime === runtime ? transcriptSearch : null
+  // The previous hits stay listed while the next search is pending.
+  const transcriptHits = searchable ? (searchOfRuntime?.hits ?? []) : []
+  const searchingHits = searchable && searchOfRuntime?.term !== searchTerm
 
   const metrics = useMemo(() => {
     const list = sessions ?? []
@@ -278,7 +278,9 @@ export function MeetingsView(_props: PluginViewProps) {
 
   const handleQuickPrepareBot = () => {
     if (!quickParsed?.ok) return
-    setCreateInitialTarget(quickParsed.invitation.link.meetingNumber ?? quickParsed.invitation.link.officialUrl)
+    setCreateInitialTarget(
+      quickParsed.invitation.link.meetingNumber ?? quickParsed.invitation.link.officialUrl
+    )
     setCreateInitialTopic(quickParsed.invitation.topic ?? "")
     setCreateInitialPassword(quickParsed.invitation.transientPassword ?? "")
     setQuickInput("")
@@ -588,10 +590,7 @@ export function MeetingsView(_props: PluginViewProps) {
         </TabsContent>
 
         <TabsContent value="personal" className="mt-2.5">
-          <PersonalEntryPanel
-            runtime={runtime}
-            onOpened={(session) => openSession(session.id)}
-          />
+          <PersonalEntryPanel runtime={runtime} onOpened={(session) => openSession(session.id)} />
         </TabsContent>
 
         <TabsContent value="connections" className="mt-2.5">

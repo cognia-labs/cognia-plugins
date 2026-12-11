@@ -20,19 +20,23 @@ describe("providers: official URL validation and capability matrix", () => {
       hasEmbeddedPasswordHint: true,
     })
 
-    const lark = parseOfficialMeetingLink("lark://applink.larksuite.com/client/vc/join?no=987654321")
+    const lark = parseOfficialMeetingLink(
+      "lark://applink.larksuite.com/client/vc/join?no=987654321"
+    )
     expect(lark.provider).toBe("feishu")
     expect(lark.meetingNumber).toBe("987654321")
     expect(lark.officialUrl).toBe("https://vc.larksuite.com/j/987654321")
   })
 
   it("parses Zoom, Tencent Meeting, Teams, and Google Meet official links", () => {
-    expect(parseOfficialMeetingLink("https://us02web.zoom.us/j/81234567890?pwd=xyz")).toMatchObject({
-      provider: "zoom",
-      meetingNumber: "81234567890",
-      deepLinkUrl: "zoommtg://zoom.us/join?confno=81234567890",
-      hasEmbeddedPasswordHint: true,
-    })
+    expect(parseOfficialMeetingLink("https://us02web.zoom.us/j/81234567890?pwd=xyz")).toMatchObject(
+      {
+        provider: "zoom",
+        meetingNumber: "81234567890",
+        deepLinkUrl: "zoommtg://zoom.us/join?confno=81234567890",
+        hasEmbeddedPasswordHint: true,
+      }
+    )
     expect(
       parseOfficialMeetingLink("https://meeting.tencent.com/dm/abc123?meeting_code=123456789")
     ).toMatchObject({

@@ -1,7 +1,16 @@
 "use client"
 
 import { useState, type FormEvent } from "react"
-import { ArrowUpRight, Calendar, CheckSquare, Loader2, Plus, Sparkles, Trash2, User } from "lucide-react"
+import {
+  ArrowUpRight,
+  Calendar,
+  CheckSquare,
+  Loader2,
+  Plus,
+  Sparkles,
+  Trash2,
+  User,
+} from "lucide-react"
 import { usePluginTranslations } from "@cognia/plugin-sdk/api/i18n"
 import {
   Alert,
@@ -27,11 +36,7 @@ interface ActionItemsPanelProps {
   onJumpToSegment: (segmentId: string) => void
 }
 
-export function ActionItemsPanel({
-  runtime,
-  session,
-  onJumpToSegment,
-}: ActionItemsPanelProps) {
+export function ActionItemsPanel({ runtime, session, onJumpToSegment }: ActionItemsPanelProps) {
   const t = usePluginTranslations(PLUGIN_ID)
   const items = session.actionItems ?? []
   const doneCount = items.filter((i) => i.done).length
@@ -128,7 +133,10 @@ export function ActionItemsPanel({
       )}
 
       {/* Inline manual add form */}
-      <form onSubmit={(e) => void handleAdd(e)} className="flex flex-col gap-1.5 rounded-lg border p-2">
+      <form
+        onSubmit={(e) => void handleAdd(e)}
+        className="flex flex-col gap-1.5 rounded-lg border p-2"
+      >
         <div className="flex items-center gap-1.5">
           <Input
             value={text}

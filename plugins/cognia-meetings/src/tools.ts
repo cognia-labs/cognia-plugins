@@ -133,7 +133,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_list_sessions",
         description: MEETING_TOOLS_MANIFEST[0].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[0].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[0].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const limit =
@@ -170,7 +173,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_get_transcript",
         description: MEETING_TOOLS_MANIFEST[1].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[1].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[1].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const sessionId = String(args.sessionId ?? "")
@@ -212,7 +218,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_get_summary",
         description: MEETING_TOOLS_MANIFEST[2].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[2].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[2].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const sessionId = String(args.sessionId ?? "")
@@ -245,7 +254,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_parse_link",
         description: MEETING_TOOLS_MANIFEST[3].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[3].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[3].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const invitation = parseMeetingInputOrInvitation(String(args.url ?? ""))
@@ -268,7 +280,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_import_transcript",
         description: MEETING_TOOLS_MANIFEST[4].description,
         access: "write",
-        parametersSchema: MEETING_TOOLS_MANIFEST[4].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[4].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const provider = (args.provider as MeetingProviderId | undefined) ?? "feishu"
@@ -295,7 +310,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_list_upcoming",
         description: MEETING_TOOLS_MANIFEST[5].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[5].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[5].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const includeCompleted = args.includeCompleted === true
@@ -326,7 +344,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_export_markdown",
         description: MEETING_TOOLS_MANIFEST[6].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[6].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[6].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const sessionId = String(args.sessionId ?? "")
@@ -344,7 +365,10 @@ export function registerMeetingToolsAndCommands(
         name: "meeting_search_transcripts",
         description: MEETING_TOOLS_MANIFEST[7].description,
         access: "read",
-        parametersSchema: MEETING_TOOLS_MANIFEST[7].parametersSchema as unknown as Record<string, unknown>,
+        parametersSchema: MEETING_TOOLS_MANIFEST[7].parametersSchema as unknown as Record<
+          string,
+          unknown
+        >,
       },
       execute: async (args) => {
         const query = String(args.query ?? "")

@@ -191,7 +191,12 @@ export class MeetingRuntime {
   }
 
   getConfig(): MeetingPluginConfig {
-    const readNum = (key: keyof MeetingPluginConfig, fallback: number, min: number, max: number) => {
+    const readNum = (
+      key: keyof MeetingPluginConfig,
+      fallback: number,
+      min: number,
+      max: number
+    ) => {
       const raw = this.ctx.config?.[key]
       if (typeof raw === "number" && Number.isFinite(raw)) {
         return Math.min(Math.max(raw, min), max)
@@ -200,14 +205,24 @@ export class MeetingRuntime {
     }
     const allowSendText = this.ctx.config?.allowSendText === true
     return {
-      pollIntervalSeconds: readNum("pollIntervalSeconds", DEFAULT_CONFIG.pollIntervalSeconds, 2, 60),
+      pollIntervalSeconds: readNum(
+        "pollIntervalSeconds",
+        DEFAULT_CONFIG.pollIntervalSeconds,
+        2,
+        60
+      ),
       defaultDeadlineMinutes: readNum(
         "defaultDeadlineMinutes",
         DEFAULT_CONFIG.defaultDeadlineMinutes,
         5,
         480
       ),
-      lobbyTimeoutMinutes: readNum("lobbyTimeoutMinutes", DEFAULT_CONFIG.lobbyTimeoutMinutes, 1, 30),
+      lobbyTimeoutMinutes: readNum(
+        "lobbyTimeoutMinutes",
+        DEFAULT_CONFIG.lobbyTimeoutMinutes,
+        1,
+        30
+      ),
       maxPagesPerPoll: readNum("maxPagesPerPoll", DEFAULT_CONFIG.maxPagesPerPoll, 1, 50),
       maxPollBudgetMs: readNum("maxPollBudgetMs", DEFAULT_CONFIG.maxPollBudgetMs, 1000, 30_000),
       maxRawBytesPerSession: readNum(
@@ -237,7 +252,9 @@ export class MeetingRuntime {
     return listFeishuBotConnections(this.ctx)
   }
 
-  async connectFeishuBot(options: { includeSendText?: boolean } = {}): Promise<BotConnectionSummary | null> {
+  async connectFeishuBot(
+    options: { includeSendText?: boolean } = {}
+  ): Promise<BotConnectionSummary | null> {
     return connectAndGrantFeishuBot(this.ctx, options)
   }
 
@@ -313,7 +330,7 @@ export class MeetingRuntime {
       connectionRef: input.connectionRef,
     })
     const botInfo = await probeBotDisplayName(this.ctx, accountId, connection.issuer).catch(
-      () => ({} as { appName?: string })
+      () => ({}) as { appName?: string }
     )
     const canonicalUrls = buildFeishuMeetingUrl(meetingNumber, connection.issuer)
     const officialUrl = canonicalUrls.officialUrl
@@ -435,7 +452,10 @@ export class MeetingRuntime {
     let remoteJoined = false
     try {
       if (!initialSession.ref.connectionRef || !initialSession.ref.number) {
-        throw new MeetingError("invalid-target", "Session is missing bound bot connection or meeting number.")
+        throw new MeetingError(
+          "invalid-target",
+          "Session is missing bound bot connection or meeting number."
+        )
       }
       const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: initialSession.ref.connectionRef,
@@ -725,7 +745,8 @@ export class MeetingRuntime {
         const stopped = await this.stopSession(session.id, "reconcile-manual-instance-leave")
         return {
           session: stopped.session,
-          outcome: stopped.session.attendance === "left" ? "reconciled-left" : "reconciled-instance",
+          outcome:
+            stopped.session.attendance === "left" ? "reconciled-left" : "reconciled-instance",
         }
       }
       const updated = (await this.store.getSession(session.id))!
@@ -766,7 +787,8 @@ export class MeetingRuntime {
           const stopped = await this.stopSession(session.id, "reconcile-active-match-leave")
           return {
             session: stopped.session,
-            outcome: stopped.session.attendance === "left" ? "reconciled-left" : "reconciled-instance",
+            outcome:
+              stopped.session.attendance === "left" ? "reconciled-left" : "reconciled-instance",
             candidates: matches,
           }
         }
@@ -810,7 +832,8 @@ export class MeetingRuntime {
         operationId: opId,
         status: "unknown",
         remoteOutcome: "unknown",
-        detail: "Provide a co-present user open_id, verified meeting_id, or confirm external removal.",
+        detail:
+          "Provide a co-present user open_id, verified meeting_id, or confirm external removal.",
       },
     })
     return { session: updated, outcome: "still-unknown" }
@@ -820,7 +843,9 @@ export class MeetingRuntime {
    * Poll one bounded round (up to `maxPagesPerPoll` pages and `maxPollBudgetMs` ms).
    * Exposed so `ctx.sync` / scheduled maintenance / UI manual refresh share the exact same path.
    */
-  async pollSessionOnce(sessionId: string): Promise<{ pagesFetched: number; segmentsInserted: number }> {
+  async pollSessionOnce(
+    sessionId: string
+  ): Promise<{ pagesFetched: number; segmentsInserted: number }> {
     const session = await this.store.getSession(sessionId)
     if (
       !session ||
@@ -917,7 +942,8 @@ export class MeetingRuntime {
         const matching = session.ref.number
           ? active.filter((m) => m.meetingNumber === session.ref.number)
           : active
-        const admitted = matching.length === 1 ? matching[0] : active.length === 1 ? active[0] : undefined
+        const admitted =
+          matching.length === 1 ? matching[0] : active.length === 1 ? active[0] : undefined
         if (admitted) {
           await verifyBoundBotConnection(this.ctx, {
             connectionRef: session.ref.connectionRef,
@@ -959,7 +985,12 @@ export class MeetingRuntime {
     })
 
     const poller = this.pollers.get(sessionId)
-    const client = this.clientFactory(this.ctx, accountId, connection.issuer, poller?.controller.signal)
+    const client = this.clientFactory(
+      this.ctx,
+      accountId,
+      connection.issuer,
+      poller?.controller.signal
+    )
 
     let cursor = session.cursor
     let pagesFetched = 0
@@ -1032,7 +1063,12 @@ export class MeetingRuntime {
       throw new MeetingError("invalid-target", "Message text cannot be empty.")
     }
     const session = await this.store.getSession(sessionId)
-    if (!session || session.attendance !== "joined" || !session.ref.instanceId || !session.ref.connectionRef) {
+    if (
+      !session ||
+      session.attendance !== "joined" ||
+      !session.ref.instanceId ||
+      !session.ref.connectionRef
+    ) {
       throw new MeetingError(
         "revision-conflict",
         "In-meeting text sending requires an active joined Feishu bot session."
@@ -1194,7 +1230,10 @@ export class MeetingRuntime {
     this.assertNotDisposed()
     const session = await this.store.getSession(sessionId)
     if (!session || session.mode !== "personal-entry") {
-      throw new MeetingError("invalid-target", "Only personal-entry sessions support self-confirmation.")
+      throw new MeetingError(
+        "invalid-target",
+        "Only personal-entry sessions support self-confirmation."
+      )
     }
     const at = this.now()
     return this.store.setPersonalEvidence(sessionId, "user-confirmed", {
@@ -1349,7 +1388,6 @@ export class MeetingRuntime {
     return { stoppedDeadlines, notifiedSchedules, expiredSchedules, pruned }
   }
 
-
   /**
    * Explicitly extend the local deadline on an active session (e.g. +30 min).
    */
@@ -1393,7 +1431,12 @@ export class MeetingRuntime {
       throw new MeetingError("invalid-target", `Unsupported Feishu VC reaction: ${emojiType}`)
     }
     const session = await this.store.getSession(sessionId)
-    if (!session || session.attendance !== "joined" || !session.ref.instanceId || !session.ref.connectionRef) {
+    if (
+      !session ||
+      session.attendance !== "joined" ||
+      !session.ref.instanceId ||
+      !session.ref.connectionRef
+    ) {
       throw new MeetingError(
         "revision-conflict",
         "In-meeting reactions require an active joined Feishu bot session."
@@ -1552,7 +1595,10 @@ export class MeetingRuntime {
   }
 
   /** Format a complete private Markdown meeting dossier. */
-  async formatSessionMarkdown(sessionId: string, locale: "en" | "zh-CN" = "zh-CN"): Promise<string> {
+  async formatSessionMarkdown(
+    sessionId: string,
+    locale: "en" | "zh-CN" = "zh-CN"
+  ): Promise<string> {
     const session = await this.store.getSession(sessionId)
     if (!session) {
       throw new MeetingError("invalid-target", `Meeting session "${sessionId}" not found.`)

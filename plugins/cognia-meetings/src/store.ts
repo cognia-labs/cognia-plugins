@@ -165,36 +165,38 @@ export class MeetingStore {
     )
   }
 
-  async createSession(session: MeetingSession, initialOp: MeetingOperation): Promise<MeetingSession> {
+  async createSession(
+    session: MeetingSession,
+    initialOp: MeetingOperation
+  ): Promise<MeetingSession> {
     const db = this.dexie.rawDb()
-    return db.transaction(
-      "rw",
-      [this.sessionsTable(), this.operationsTable()],
-      async () => {
-        const existing = await this.sessionsTable().where("requestId").equals(session.requestId).first()
-        if (existing) return existing
+    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+      const existing = await this.sessionsTable()
+        .where("requestId")
+        .equals(session.requestId)
+        .first()
+      if (existing) return existing
 
-        if (session.mode === "participant-bot" && session.connectionRef) {
-          const rows = await this.sessionsTable().toArray()
-          const quarantined = rows.find(
-            (row) =>
-              row.mode === "participant-bot" &&
-              row.connectionRef === session.connectionRef &&
-              isQuarantinedAttendance(row.attendance)
+      if (session.mode === "participant-bot" && session.connectionRef) {
+        const rows = await this.sessionsTable().toArray()
+        const quarantined = rows.find(
+          (row) =>
+            row.mode === "participant-bot" &&
+            row.connectionRef === session.connectionRef &&
+            isQuarantinedAttendance(row.attendance)
+        )
+        if (quarantined) {
+          throw new MeetingError(
+            "owner-conflict",
+            `Bot connection has an unresolved session (${quarantined.id}: ${quarantined.attendance}); reconcile it before starting a new meeting.`
           )
-          if (quarantined) {
-            throw new MeetingError(
-              "owner-conflict",
-              `Bot connection has an unresolved session (${quarantined.id}: ${quarantined.attendance}); reconcile it before starting a new meeting.`
-            )
-          }
         }
-
-        await this.sessionsTable().put(session)
-        await this.operationsTable().put(initialOp)
-        return session
       }
-    )
+
+      await this.sessionsTable().put(session)
+      await this.operationsTable().put(initialOp)
+      return session
+    })
   }
 
   async putOperation(op: MeetingOperation): Promise<MeetingOperation> {
@@ -215,78 +217,74 @@ export class MeetingStore {
     lobbyDeadlineAt?: number
   }): Promise<{ session: MeetingSession; operation: MeetingOperation; duplicate: boolean }> {
     const db = this.dexie.rawDb()
-    return db.transaction(
-      "rw",
-      [this.sessionsTable(), this.operationsTable()],
-      async () => {
-        const session = await this.sessionsTable().get(args.sessionId)
-        if (!session) {
-          throw new MeetingError("invalid-target", `Meeting session "${args.sessionId}" not found.`)
-        }
-        const ops = await this.operationsTable().where("sessionId").equals(args.sessionId).toArray()
-        const existingOp = ops.find((op) => op.requestId === args.requestId && op.kind === "join")
-        if (existingOp) {
-          return { session, operation: existingOp, duplicate: true }
-        }
-        if (
-          args.expectedControlRevision !== undefined &&
-          session.controlRevision !== args.expectedControlRevision
-        ) {
-          throw new MeetingError(
-            "revision-conflict",
-            `Expected controlRevision ${args.expectedControlRevision}, found ${session.controlRevision}.`
-          )
-        }
-        if (session.mode !== "participant-bot") {
-          throw new MeetingError(
-            "unsupported-capability",
-            "Only participant-bot sessions can execute remote bot join."
-          )
-        }
-        if (session.connectionRef) {
-          const all = await this.sessionsTable().toArray()
-          const conflict = all.find(
-            (row) =>
-              row.id !== session.id &&
-              row.mode === "participant-bot" &&
-              row.connectionRef === session.connectionRef &&
-              isActiveOrUnresolvedAttendance(row.attendance)
-          )
-          if (conflict) {
-            throw new MeetingError(
-              "owner-conflict",
-              `Bot connection already has active or unresolved session ${conflict.id} (${conflict.attendance}).`
-            )
-          }
-        }
-
-        assertAttendanceTransition(session.attendance, "joining")
-        const at = this.now()
-        const nextSession: MeetingSession = {
-          ...session,
-          attendance: "joining",
-          controlRevision: session.controlRevision + 1,
-          joinDispatched: false,
-          ...(args.pinSecretKey ? { pinSecretKey: args.pinSecretKey } : {}),
-          ...(args.lobbyDeadlineAt ? { lobbyDeadlineAt: args.lobbyDeadlineAt } : {}),
-          lastError: undefined,
-          updatedAt: at,
-        }
-        const op: MeetingOperation = {
-          operationId: args.operationId,
-          sessionId: session.id,
-          requestId: args.requestId,
-          kind: "join",
-          generation: nextSession.generation,
-          status: "pending",
-          createdAt: at,
-          updatedAt: at,
-        }
-        await this.sessionsTable().put(nextSession)
-        await this.operationsTable().put(op)
-        return { session: nextSession, operation: op, duplicate: false }
+    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+      const session = await this.sessionsTable().get(args.sessionId)
+      if (!session) {
+        throw new MeetingError("invalid-target", `Meeting session "${args.sessionId}" not found.`)
       }
-    )
+      const ops = await this.operationsTable().where("sessionId").equals(args.sessionId).toArray()
+      const existingOp = ops.find((op) => op.requestId === args.requestId && op.kind === "join")
+      if (existingOp) {
+        return { session, operation: existingOp, duplicate: true }
+      }
+      if (
+        args.expectedControlRevision !== undefined &&
+        session.controlRevision !== args.expectedControlRevision
+      ) {
+        throw new MeetingError(
+          "revision-conflict",
+          `Expected controlRevision ${args.expectedControlRevision}, found ${session.controlRevision}.`
+        )
+      }
+      if (session.mode !== "participant-bot") {
+        throw new MeetingError(
+          "unsupported-capability",
+          "Only participant-bot sessions can execute remote bot join."
+        )
+      }
+      if (session.connectionRef) {
+        const all = await this.sessionsTable().toArray()
+        const conflict = all.find(
+          (row) =>
+            row.id !== session.id &&
+            row.mode === "participant-bot" &&
+            row.connectionRef === session.connectionRef &&
+            isActiveOrUnresolvedAttendance(row.attendance)
+        )
+        if (conflict) {
+          throw new MeetingError(
+            "owner-conflict",
+            `Bot connection already has active or unresolved session ${conflict.id} (${conflict.attendance}).`
+          )
+        }
+      }
+
+      assertAttendanceTransition(session.attendance, "joining")
+      const at = this.now()
+      const nextSession: MeetingSession = {
+        ...session,
+        attendance: "joining",
+        controlRevision: session.controlRevision + 1,
+        joinDispatched: false,
+        ...(args.pinSecretKey ? { pinSecretKey: args.pinSecretKey } : {}),
+        ...(args.lobbyDeadlineAt ? { lobbyDeadlineAt: args.lobbyDeadlineAt } : {}),
+        lastError: undefined,
+        updatedAt: at,
+      }
+      const op: MeetingOperation = {
+        operationId: args.operationId,
+        sessionId: session.id,
+        requestId: args.requestId,
+        kind: "join",
+        generation: nextSession.generation,
+        status: "pending",
+        createdAt: at,
+        updatedAt: at,
+      }
+      await this.sessionsTable().put(nextSession)
+      await this.operationsTable().put(op)
+      return { session: nextSession, operation: op, duplicate: false }
+    })
   }
 
   /** Mark that outbound POST /bots/join is about to be sent (crosses point-of-no-return). */
@@ -346,10 +344,7 @@ export class MeetingStore {
       if (!session) {
         throw new MeetingError("invalid-target", `Meeting session "${args.sessionId}" not found.`)
       }
-      if (
-        args.expectedGeneration !== undefined &&
-        session.generation !== args.expectedGeneration
-      ) {
+      if (args.expectedGeneration !== undefined && session.generation !== args.expectedGeneration) {
         throw new MeetingError(
           "revision-conflict",
           `Session generation advanced (${args.expectedGeneration} -> ${session.generation}).`
@@ -440,8 +435,7 @@ export class MeetingStore {
         return {
           session,
           operation: existingOp,
-          needsRemoteLeave:
-            session.attendance === "stopping" && Boolean(session.ref.instanceId),
+          needsRemoteLeave: session.attendance === "stopping" && Boolean(session.ref.instanceId),
         }
       }
 
@@ -472,7 +466,11 @@ export class MeetingStore {
       } else if (session.attendance === "joining" && !session.joinDispatched) {
         nextAttendance = "cancelled"
         remoteOutcome = "confirmed"
-      } else if (session.attendance === "joining" && session.joinDispatched && !session.ref.instanceId) {
+      } else if (
+        session.attendance === "joining" &&
+        session.joinDispatched &&
+        !session.ref.instanceId
+      ) {
         // Stop arrived while remote POST is in flight with unknown instanceId.
         nextAttendance = "join_unknown"
         remoteOutcome = "unknown"
@@ -510,13 +508,13 @@ export class MeetingStore {
         requestId: args.requestId,
         kind: "leave",
         generation: nextGeneration,
-        status: needsRemoteLeave ? "pending" : nextAttendance === "cancelled" ? "succeeded" : "unknown",
+        status: needsRemoteLeave
+          ? "pending"
+          : nextAttendance === "cancelled"
+            ? "succeeded"
+            : "unknown",
         remoteOutcome:
-          nextAttendance === "cancelled"
-            ? "no-effect"
-            : needsRemoteLeave
-              ? undefined
-              : "unknown",
+          nextAttendance === "cancelled" ? "no-effect" : needsRemoteLeave ? undefined : "unknown",
         detail: args.reason,
         createdAt: at,
         updatedAt: at,
@@ -531,7 +529,11 @@ export class MeetingStore {
    * Persist a late-arriving remote instanceId into cleanup records even after
    * generation fenced / stop requested, without granting permission to resume reading.
    */
-  async recordLateInstanceIdentity(sessionId: string, instanceId: string, topic?: string): Promise<MeetingSession | undefined> {
+  async recordLateInstanceIdentity(
+    sessionId: string,
+    instanceId: string,
+    topic?: string
+  ): Promise<MeetingSession | undefined> {
     const db = this.dexie.rawDb()
     return db.transaction("rw", [this.sessionsTable()], async () => {
       const session = await this.sessionsTable().get(sessionId)
@@ -693,9 +695,7 @@ export class MeetingStore {
 
           if (item.text && item.text.trim().length > 0) {
             const hasReliableKey = Boolean(item.itemKey && item.providerRevision)
-            const sourceItemKey = hasReliableKey
-              ? `item:${item.itemKey}`
-              : `obs:${eventId}:${idx}`
+            const sourceItemKey = hasReliableKey ? `item:${item.itemKey}` : `obs:${eventId}:${idx}`
             const segId = `seg_${deterministicHashHex(`${args.sessionId}:${sourceItemKey}`)}`
             const existingSeg = hasReliableKey
               ? (batchSegmentsById.get(segId) ?? (await this.segmentsTable().get(segId)))
@@ -1055,7 +1055,12 @@ export class MeetingStore {
     const db = this.dexie.rawDb()
     return db.transaction(
       "rw",
-      [this.sessionsTable(), this.operationsTable(), this.sourceEventsTable(), this.segmentsTable()],
+      [
+        this.sessionsTable(),
+        this.operationsTable(),
+        this.sourceEventsTable(),
+        this.segmentsTable(),
+      ],
       async () => {
         const at = this.now()
         let insertedSegments = 0

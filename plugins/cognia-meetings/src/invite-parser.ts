@@ -1,9 +1,12 @@
-import { buildFeishuMeetingUrl, normalizeMeetingNumber, parseOfficialMeetingLink } from "./providers"
+import {
+  buildFeishuMeetingUrl,
+  normalizeMeetingNumber,
+  parseOfficialMeetingLink,
+} from "./providers"
 import { MeetingError, type ParsedMeetingInvitation, type ParsedMeetingLink } from "./types"
 
 const URL_CANDIDATE_RE = /\b(?:https|feishu|lark|zoommtg|wemeet|msteams):\/\/[^\s<>"{}|\\^`[\]]+/gi
-const TOPIC_LINE_RE =
-  /^(?:会议主题|主题|Topic|Meeting Topic|Subject)\s*[:：]\s*(.+)$/im
+const TOPIC_LINE_RE = /^(?:会议主题|主题|Topic|Meeting Topic|Subject)\s*[:：]\s*(.+)$/im
 const PASSWORD_LINE_RE =
   /(?:入会密码|会议密码|密码|Passcode|Password|Meeting PIN)\s*[:：]\s*([A-Za-z0-9]{1,12})\b/i
 const MEETING_NUMBER_LINE_RE =

@@ -160,11 +160,7 @@ export function PersonalEntryPanel({ runtime, onOpened }: PersonalEntryPanelProp
             ))}
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="submit"
-              size="sm"
-              disabled={submitting || !preview?.ok}
-            >
+            <Button type="submit" size="sm" disabled={submitting || !preview?.ok}>
               <ExternalLink className="size-3.5" aria-hidden="true" />
               {submitting ? t("personal.opening") : t("personal.openButton")}
             </Button>
@@ -196,9 +192,7 @@ export function PersonalEntryPanel({ runtime, onOpened }: PersonalEntryPanelProp
                 : t("personal.guidedFallbackTitle")}
             </AlertTitle>
             <AlertDescription className="text-xs">
-              {lastResult.dispatched
-                ? t("personal.openedBody")
-                : t("personal.guidedFallbackBody")}
+              {lastResult.dispatched ? t("personal.openedBody") : t("personal.guidedFallbackBody")}
             </AlertDescription>
           </Alert>
         )}

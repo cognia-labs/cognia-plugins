@@ -111,7 +111,11 @@ function stripSensitiveQueryParams(url: URL): { sanitized: string; stripped: boo
   return { sanitized: clone.href, stripped }
 }
 
-function isHostMatch(hostname: string, allowedExact: readonly string[], allowedSuffixes: readonly string[]): boolean {
+function isHostMatch(
+  hostname: string,
+  allowedExact: readonly string[],
+  allowedSuffixes: readonly string[]
+): boolean {
   const lower = hostname.toLowerCase()
   if (allowedExact.includes(lower)) return true
   return allowedSuffixes.some((suffix) => lower.endsWith(suffix) && lower.length > suffix.length)
@@ -182,7 +186,9 @@ export function parseOfficialMeetingLink(rawInput: string): ParsedMeetingLink {
         ["vc.feishu.cn", "vc.larksuite.com", "applink.feishu.cn", "applink.larksuite.com"],
         [".feishu.cn", ".larksuite.com"]
       ) &&
-      (host.startsWith("vc.") || host.startsWith("applink.") || parsed.pathname.includes("/vc/"))) ||
+      (host.startsWith("vc.") ||
+        host.startsWith("applink.") ||
+        parsed.pathname.includes("/vc/"))) ||
     ((scheme === "feishu" || scheme === "lark") &&
       (host === "applink.feishu.cn" || host === "applink.larksuite.com" || host === "open"))
   ) {
@@ -220,12 +226,12 @@ export function parseOfficialMeetingLink(rawInput: string): ParsedMeetingLink {
   ) {
     const pathMatch = parsed.pathname.match(/\/(?:j|wc\/join|s)\/(\d{9,12})(?:\/|$)/)
     const number =
-      extractDigits(pathMatch?.[1]) ??
-      extractDigits(parsed.searchParams.get("confno") ?? undefined)
+      extractDigits(pathMatch?.[1]) ?? extractDigits(parsed.searchParams.get("confno") ?? undefined)
     const deepLinkUrl = number ? `zoommtg://zoom.us/join?confno=${number}` : undefined
     return {
       provider: "zoom",
-      officialUrl: scheme === "https" ? sanitized : number ? `https://zoom.us/j/${number}` : sanitized,
+      officialUrl:
+        scheme === "https" ? sanitized : number ? `https://zoom.us/j/${number}` : sanitized,
       deepLinkUrl,
       meetingNumber: number,
       host,
@@ -297,7 +303,10 @@ export function parseOfficialMeetingLink(rawInput: string): ParsedMeetingLink {
 /**
  * Build a validated Feishu meeting URL from a 9-digit meeting number and optional issuer.
  */
-export function buildFeishuMeetingUrl(meetingNumber: string, issuer?: string): {
+export function buildFeishuMeetingUrl(
+  meetingNumber: string,
+  issuer?: string
+): {
   officialUrl: string
   deepLinkUrl: string
 } {
