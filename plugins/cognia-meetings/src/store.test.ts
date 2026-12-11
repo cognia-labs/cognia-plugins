@@ -292,7 +292,7 @@ describe("MeetingStore: transactional page commit, stop race fence, caps, retent
             where: (field: string) => {
               const w = tbl.where(field)
               return {
-                equals: (val: unknown) => {
+                equals: (val: Parameters<typeof w.equals>[0]) => {
                   const eq = w.equals(val)
                   return {
                     ...eq,
