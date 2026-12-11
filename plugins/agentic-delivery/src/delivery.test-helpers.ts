@@ -183,9 +183,32 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       return true
     },
     acceptCompletion: async (ref: string, input: { rootId: string; decisionId: string }) => {
-      const decision = [...decisions.values()].find((entry) => entry.id === input.decisionId)
+      const root = roots.get(input.rootId)
+      if (
+        !root ||
+        root.status === "completed" ||
+        root.status === "failed" ||
+        root.status === "cancelled" ||
+        root.completionObligation?.closed
+      ) {
+        return { outcome: "refused" as const, reason: "not_accepted" as const }
+      }
+      const decision = [...decisions.values()].find(
+        (entry) => entry.id === input.decisionId && entry.rootId === input.rootId
+      )
       if (!decision || decision.status !== "approved" || decision.kind !== "acceptance") {
         return { outcome: "refused" as const, reason: "not_accepted" as const }
+      }
+      if (decision.subject.kind === "changeset") {
+        const cs = changesets.get(decision.subject.id)
+        if (
+          !cs ||
+          cs.rootId !== input.rootId ||
+          cs.headSha !== decision.subjectRevision ||
+          (cs.pullRequest && cs.pullRequest.headSha !== decision.subjectRevision)
+        ) {
+          return { outcome: "refused" as const, reason: "not_accepted" as const }
+        }
       }
       const hold = holds.get(ref)
       if (!hold || hold.rootId !== input.rootId) {
@@ -201,10 +224,17 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       if (patch.status === "done" && hold && !hold.accepted) {
         return { applied: 0, skipped: 0, failed: 1 }
       }
-      issue.status = patch.status as IssueWire["status"]
-      if (patch.status === "done") {
+      const nextStatus = patch.status as IssueWire["status"]
+      issue.status = nextStatus
+      if (nextStatus === "done") {
         issue.statusCategory = "completed"
         holds.delete(ref)
+      } else if (nextStatus === "canceled") {
+        issue.statusCategory = "canceled"
+      } else if (nextStatus === "in_progress" || nextStatus === "in_review") {
+        issue.statusCategory = "started"
+      } else {
+        issue.statusCategory = "unstarted"
       }
       return { applied: 1, skipped: 0, failed: 0 }
     },
@@ -248,10 +278,24 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       rootId: string
       receipt: { kind: string; ref: string }
       expectedRevision: number
+      expectedHeadSha?: string
+      changesetId?: string
     }) => {
       const root = roots.get(input.rootId)!
       if (root.revision !== input.expectedRevision) {
         return { outcome: "stale" as const, currentRevision: root.revision }
+      }
+      if (input.expectedHeadSha) {
+        const cs = input.changesetId
+          ? changesets.get(input.changesetId)
+          : [...changesets.values()].find((entry) => entry.rootId === input.rootId)
+        if (
+          cs &&
+          (cs.headSha !== input.expectedHeadSha ||
+            (cs.pullRequest && cs.pullRequest.headSha !== input.expectedHeadSha))
+        ) {
+          return { outcome: "receipt-stale" as const, reason: "head-changed" }
+        }
       }
       root.completionObligation = {
         ...root.completionObligation!,
@@ -269,8 +313,18 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
       root.revision += 1
       return { stopped: true, descendantsStopped: 0 }
     },
-    acquireWorkspace: async (input: { rootId: string; branch: string }) => {
-      calls.push(`acquire:${input.branch}`)
+    acquireWorkspace: async (input: {
+      rootId: string
+      projectId?: string
+      issueProjectId?: string
+      workspaceRootId?: string
+      branch: string
+    }) => {
+      calls.push(
+        input.workspaceRootId
+          ? `acquire:${input.branch}@${input.workspaceRootId}`
+          : `acquire:${input.branch}`
+      )
       const root = roots.get(input.rootId)!
       root.workspace = `bundle-${input.rootId}`
       return {
@@ -278,6 +332,7 @@ export function createFakeHost(options: { config?: Record<string, unknown> } = {
         workspaceId: `wt-${input.rootId}`,
         branch: input.branch,
         state: "active",
+        ...(input.workspaceRootId ? { sourceRootId: input.workspaceRootId } : {}),
       }
     },
     releaseWorkspace: async (id: string) => {
