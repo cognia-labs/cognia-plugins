@@ -39,7 +39,10 @@ const shared = {
     "/node_modules/(?!\\.pnpm/|(?:@cognia/(?:plugin-sdk|plugin-ui|github-bot-kit)|pdfjs-dist|lucide-react|nanoid)/)",
     "/node_modules/\\.pnpm/(?!(?:@cognia\\+(?:plugin-sdk|plugin-ui|github-bot-kit)|pdfjs-dist|lucide-react|nanoid)@)",
   ],
-  moduleNameMapper: { "\\.(css|less|scss)$": "identity-obj-proxy" },
+  moduleNameMapper: {
+    "^@/lib/appearance/(contrast|theme-token-catalog)$": "<rootDir>/scripts/jest-theme-contract.cjs",
+    "\\.(css|less|scss)$": "identity-obj-proxy",
+  },
   testPathIgnorePatterns: ignored,
   // `pnpm build` and `pnpm produce` copy plugin sources, vendored package.json
   // files included, into these outputs; the module map must see only sources.

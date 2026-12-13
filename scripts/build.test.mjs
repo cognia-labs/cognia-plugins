@@ -5,9 +5,33 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
+import { runInNewContext } from "node:vm"
+import JSZip from "jszip"
 import { buildAll, frontendPlugins } from "./build.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+
+test("the release packager builds both subscription parser entries directly from source", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "subscription-packages-"))
+  t.after(() => rm(outDir, { recursive: true, force: true }))
+  const requested = ["kimi-subscription", "minimax-subscription"]
+  const packages = await buildAll({ root, requested, outDir })
+  assert.equal(packages.length, requested.length)
+  for (const { archive } of packages) {
+    const zip = await JSZip.loadAsync(await readFile(join(root, archive)))
+    const manifest = JSON.parse(await zip.file("plugin.json").async("string"))
+    const parsers = manifest.subscriptionProviders.flatMap((provider) =>
+      [provider, ...(provider.variants ?? [])].flatMap((variant) => variant.usage?.parser ?? [])
+    )
+    assert.ok(parsers.length > 0)
+    for (const parser of parsers) {
+      const module = { exports: {} }
+      const source = await zip.file(parser.entry).async("string")
+      runInNewContext(source, { module, exports: module.exports })
+      assert.equal(typeof module.exports[parser.export], "function")
+    }
+  }
+})
 
 test("selects frontend plugins by directory or id and refuses unknown names", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-select-"))

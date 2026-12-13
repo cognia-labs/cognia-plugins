@@ -95,3 +95,23 @@ beforeEach(() => {
     )
   })
 })
+
+// The Host stages resources/<path> as public/plugins/<id>/<path>. Give each
+// theme suite the same paths without copying assets or masking missing files.
+const path = require("node:path")
+const testFile = path.relative(__dirname, expect.getState().testPath).split(path.sep).join("/")
+const theme = /^plugins\/(cognia-[\w-]+-theme)\/src\/index\.test\.ts$/.exec(testFile)?.[1]
+if (theme) {
+  const fs = require("node:fs")
+  const resources = path.join(__dirname, "plugins", theme, "resources")
+  const target = path.join(__dirname, "public", "plugins", theme)
+  let linked = false
+  beforeAll(() => {
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.symlinkSync(resources, target, "junction")
+    linked = true
+  })
+  afterAll(() => {
+    if (linked && fs.readlinkSync(target) === resources) fs.unlinkSync(target)
+  })
+}
