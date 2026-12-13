@@ -383,7 +383,7 @@ packages:
     engines: {node: '>=26.0.0'}
 
   '@cognia/plugin-sdk@file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz':
-    resolution: {integrity: sha512-KywFa4u1ulljNdcqokjS2CbMdd0YUMmGAvuzri+EhBzbi/VBGpsw76NdWJ1fsKkcjfRZHNGGNQlwW+5iCkj4dA==, tarball: file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz}
+    resolution: {integrity: sha512-vo6SpsgBR0HxHt/QQCnlI2GThx/Zapu20cC8d4UOIeZ16n0tuqMteAYn+e2YGd4CWL29CnNDpgqQExjaoP3LNw==, tarball: file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=26.0.0'}
 
