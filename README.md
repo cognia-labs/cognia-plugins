@@ -33,7 +33,9 @@ pnpm install --frozen-lockfile
 
 `scripts/bootstrap.mjs` downloads and verifies the pinned authoring kit into
 `.vendor/authoring-kit/`. It must run before `pnpm install`, because the kit packages are
-installed from that directory.
+installed from that directory. Rerun it whenever `authoring-kit.lock.json` changes, for
+example after a pull. Until you do, `.pnpmfile.mjs` refuses every `pnpm install`. Without
+that check, pnpm would quietly rewrite the kit packages' integrity in `pnpm-lock.yaml`.
 
 ## Commands
 

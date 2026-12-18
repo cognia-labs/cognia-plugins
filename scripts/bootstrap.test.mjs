@@ -6,7 +6,8 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
-import { KIT_DIR, KIT_PIN, assertKitDependencies, assertKitTooling, bootstrap, installKitTooling } from "./bootstrap.mjs"
+import { KIT_DIR, KIT_PIN, assertKitDependencies, assertKitPinned, assertKitTooling, bootstrap, installKitTooling } from "./bootstrap.mjs"
+import { hooks as pnpmfileHooks } from "../.pnpmfile.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -221,4 +222,74 @@ test("refuses to compare against a kit directory that is not the pinned kit", as
 
 test("this checkout's install matches its pinned kit", () => {
   assertKitDependencies({ root })
+})
+
+/** A checkout whose `.vendor/authoring-kit/` is a complete kit shipping one package tarball, pinned or not. */
+async function makePinnedKit(scratch, { tarball = "sdk 1\n", pinned = true } = {}) {
+  const repo = join(scratch, "repo")
+  await mkdir(join(repo, KIT_DIR), { recursive: true })
+  await writeFile(join(repo, KIT_DIR, "sdk.tgz"), tarball)
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex")
+  const manifest = JSON.stringify({
+    schema: 1,
+    packages: [{ name: "@cognia/plugin-sdk", version: "0.3.0", file: "sdk.tgz" }],
+    files: { "sdk.tgz": digest(tarball) },
+  })
+  await writeFile(join(repo, KIT_DIR, "authoring-kit.json"), manifest)
+  const kitSha256 = digest(manifest)
+  const pinSha256 = pinned ? kitSha256 : "4".repeat(64)
+  await writeFile(join(repo, KIT_PIN), JSON.stringify({ schema: 1, sha256: pinSha256, url: "https://example.invalid/kit.json" }))
+  return { repo, kitSha256 }
+}
+
+test("the pre-install guard accepts the pinned kit and refuses a missing, other or tampered one", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-kit-pinned-"))
+  try {
+    const fix = /; run `node scripts\/bootstrap\.mjs` before installing$/
+    const { repo, kitSha256 } = await makePinnedKit(scratch)
+    assertKitPinned({ root: repo })
+
+    // A tarball that changed after the kit was verified: what pnpm would otherwise relock.
+    await writeFile(join(repo, KIT_DIR, "sdk.tgz"), "sdk 1, edited\n")
+    assert.throws(
+      () => assertKitPinned({ root: repo }),
+      (error) => {
+        assert.match(error.message, new RegExp(`^\\.vendor/authoring-kit is kit ${kitSha256.slice(0, 12)} but does not verify`))
+        assert.match(error.message, /digest\/path mismatch: sdk\.tgz/)
+        assert.match(error.message, fix)
+        return true
+      }
+    )
+
+    // A complete kit, but not the one authoring-kit.lock.json pins: a pulled pin bump.
+    await rm(join(scratch, "repo"), { recursive: true })
+    const stale = await makePinnedKit(scratch, { pinned: false })
+    assert.throws(
+      () => assertKitPinned({ root: stale.repo }),
+      new RegExp(`\\.vendor/authoring-kit holds kit ${stale.kitSha256.slice(0, 12)}, not the pinned 444444444444; run`)
+    )
+
+    // A fresh clone that never ran bootstrap.
+    await rm(join(stale.repo, ".vendor"), { recursive: true })
+    assert.throws(() => assertKitPinned({ root: stale.repo }), /\.vendor\/authoring-kit holds no kit; authoring-kit\.lock\.json pins 444444444444; run/)
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test(".pnpmfile.mjs refuses to resolve while the kit is not the pinned one", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-pnpmfile-"))
+  try {
+    const current = await makePinnedKit(scratch)
+    pnpmfileHooks.preResolution({ lockfileDir: current.repo })
+    await rm(current.repo, { recursive: true })
+    const stale = await makePinnedKit(scratch, { pinned: false })
+    assert.throws(() => pnpmfileHooks.preResolution({ lockfileDir: stale.repo }), /not the pinned 444444444444; run `node scripts\/bootstrap\.mjs`/)
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("this checkout's vendored kit is the pinned one", () => {
+  assertKitPinned({ root })
 })

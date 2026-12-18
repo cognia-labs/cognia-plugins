@@ -18,6 +18,9 @@
 //    records, and every exact dependency version its packages declare (an
 //    override or catalog entry in pnpm-workspace.yaml can force another one on
 //    the SDK). It reads node_modules, so it runs after `pnpm install`.
+// 4. `.pnpmfile.mjs` refuses every `pnpm install` while `.vendor/authoring-kit/`
+//    is not the pinned kit (`assertKitPinned`), so pulling a new pin without
+//    rerunning this script fails loudly instead of rewriting pnpm-lock.yaml.
 //
 //   node scripts/bootstrap.mjs --check
 
@@ -25,7 +28,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { bootstrapAuthoringKit, readAuthoringKit } from "./plugin/bootstrap-authoring-kit.mjs"
+import { bootstrapAuthoringKit, readAuthoringKit, verifyAuthoringKitFiles } from "./plugin/bootstrap-authoring-kit.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 export const KIT_PIN = "authoring-kit.lock.json"
@@ -127,6 +130,29 @@ export function assertKitTooling({ root = ROOT, kitSha256 } = {}) {
       throw new Error(`${relative} differs from the kit's copy${fix}`)
 }
 
+/**
+ * Throw unless `.vendor/authoring-kit/` holds the pinned kit with every file
+ * intact. The kit's packages are `file:` tarballs: a non-frozen `pnpm install`
+ * (also the one pnpm runs by itself before `pnpm exec` when node_modules is
+ * out of date) takes whatever bytes are there and silently rewrites their
+ * integrity in pnpm-lock.yaml. `.pnpmfile.mjs` calls this before resolution.
+ */
+export function assertKitPinned({ root = ROOT, kitSha256 } = {}) {
+  kitSha256 ??= JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8")).sha256
+  const pinned = kitSha256.slice(0, 12)
+  const fix = "; run `node scripts/bootstrap.mjs` before installing"
+  const kitRoot = path.join(root, KIT_DIR)
+  const manifestFile = path.join(kitRoot, "authoring-kit.json")
+  if (!fs.existsSync(manifestFile)) throw new Error(`${KIT_DIR} holds no kit; ${KIT_PIN} pins ${pinned}${fix}`)
+  const present = sha256(fs.readFileSync(manifestFile))
+  if (present !== kitSha256) throw new Error(`${KIT_DIR} holds kit ${present.slice(0, 12)}, not the pinned ${pinned}${fix}`)
+  try {
+    verifyAuthoringKitFiles(kitRoot, kitSha256)
+  } catch (error) {
+    throw new Error(`${KIT_DIR} is kit ${pinned} but does not verify (${error.message})${fix}`)
+  }
+}
+
 /** The toolchain entries a kit records, by the package that provides each. */
 const KIT_TOOLCHAIN_PACKAGES = { esbuild: "esbuild", tailwind: "tailwindcss" }
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
@@ -204,6 +230,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.argv.includes("--check")) {
     try {
       assertKitTooling()
+      assertKitPinned()
       assertKitDependencies()
     } catch (error) {
       console.error(`[bootstrap] ${error.message}`)

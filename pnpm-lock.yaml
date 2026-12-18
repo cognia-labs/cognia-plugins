@@ -46,6 +46,8 @@ overrides:
   '@ai-sdk/cohere': 4.0.76
   '@ai-sdk/amazon-bedrock': 5.0.133
 
+pnpmfileChecksum: sha256-UUWvG1jUDl4gFQiTS4YWl7AunL+FYZZITaeE5TwvcdI=
+
 patchedDependencies:
   '@novnc/novnc@1.6.0': 8015cc468f52553b07ef37b37403f0101707caec8a5103526815662a905391c7
   '@sinonjs/fake-timers@15.4.0': 989a2bbf216c35c0a239565777e46732670f0ee40c085e03622285b8f541e78e
