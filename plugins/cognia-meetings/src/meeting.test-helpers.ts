@@ -146,17 +146,19 @@ export function createFakeMeetingHost(
     },
   ]
 
-  const requestMock = jest.fn(async (accountId: string, url: string, _init?: unknown) => {
-    void accountId
-    if (url.includes("/open-apis/bot/v3/info")) {
-      return {
-        status: 200,
-        headers: {},
-        data: { code: 0, bot: { app_name: "Cognia Meeting Assistant", open_id: "ou_bot_1" } },
+  const requestMock = jest.fn(
+    async (integrationAccountId: string, url: string, _init?: unknown) => {
+      void integrationAccountId
+      if (url.includes("/open-apis/bot/v3/info")) {
+        return {
+          status: 200,
+          headers: {},
+          data: { code: 0, bot: { app_name: "Cognia Meeting Assistant", open_id: "ou_bot_1" } },
+        }
       }
+      return { status: 200, headers: {}, data: { code: 0, data: {} } }
     }
-    return { status: 200, headers: {}, data: { code: 0, data: {} } }
-  })
+  )
 
   const openExternalUrlMock = jest.fn(async (_url: string) => true)
   const requestGrantMock = jest.fn(async () => ({ granted: true as const }))

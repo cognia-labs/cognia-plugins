@@ -136,8 +136,8 @@ export async function connectAndGrantFeishuBot(
     }
   }
 
-  const accountId = await ensureIntegrationAccountForBot(ctx, selected)
-  const botInfo = await probeBotDisplayName(ctx, accountId, selected.issuer)
+  const integrationAccountId = await ensureIntegrationAccountForBot(ctx, selected)
+  const botInfo = await probeBotDisplayName(ctx, integrationAccountId, selected.issuer)
 
   return {
     ref: selected.ref,
@@ -149,7 +149,7 @@ export async function connectAndGrantFeishuBot(
     status: selected.status,
     revision: selected.revision,
     scopes: [...selected.scopes],
-    integrationAccountId: accountId,
+    integrationAccountId,
   }
 }
 
@@ -197,7 +197,7 @@ export async function verifyBoundBotConnection(
     expectedRevision?: number
     expectedIssuer?: string
   }
-): Promise<{ connection: ExtendedAuthConnectionMetadata; accountId: string }> {
+): Promise<{ connection: ExtendedAuthConnectionMetadata; integrationAccountId: string }> {
   const rows = await listFilteredConnections(ctx, {
     service: FEISHU_AUTH_SERVICE,
     principalKind: "bot",
@@ -230,18 +230,18 @@ export async function verifyBoundBotConnection(
   if (expected.expectedIssuer && connection.issuer !== expected.expectedIssuer) {
     throw new MeetingError("principal-mismatch", "Bound Feishu connection issuer changed.")
   }
-  const accountId = await ensureIntegrationAccountForBot(ctx, connection)
-  return { connection, accountId }
+  const integrationAccountId = await ensureIntegrationAccountForBot(ctx, connection)
+  return { connection, integrationAccountId }
 }
 
 export async function probeBotDisplayName(
   ctx: Pick<PluginContext, "integrations">,
-  accountId: string,
+  integrationAccountId: string,
   issuer: string,
   signal?: AbortSignal
 ): Promise<{ appName?: string; openId?: string }> {
   const client = new FeishuMeetingClient(
-    (url, init) => ctx.integrations.authenticatedRequest(accountId, url, init),
+    (url, init) => ctx.integrations.authenticatedRequest(integrationAccountId, url, init),
     issuer,
     signal
   )

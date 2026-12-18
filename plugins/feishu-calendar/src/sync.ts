@@ -94,15 +94,16 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
   )
 
   async function scan(
-    accountId: string,
+    integrationAccountId: string,
     calendarId: string,
     signal?: AbortSignal
   ): Promise<CalendarSyncResult> {
     checkAbort(signal)
-    if (!accountId || !calendarId) throw new Error("An account and calendar are required")
-    const storageKey = `calendar-sync:${JSON.stringify([accountId, calendarId])}`
-    const targetKey = `calendar:${await hash(JSON.stringify([accountId, calendarId]))}`
-    const connection = await calendarConnection(host, accountId)
+    if (!integrationAccountId || !calendarId)
+      throw new Error("An account and calendar are required")
+    const storageKey = `calendar-sync:${JSON.stringify([integrationAccountId, calendarId])}`
+    const targetKey = `calendar:${await hash(JSON.stringify([integrationAccountId, calendarId]))}`
+    const connection = await calendarConnection(host, integrationAccountId)
     checkAbort(signal)
     let published = 0
     let failure: unknown
@@ -137,7 +138,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       abort: AbortSignal
     ) => {
       abort.throwIfAborted()
-      const identity = [accountId, calendarId, eventId, kind, previousFingerprint ?? ""]
+      const identity = [integrationAccountId, calendarId, eventId, kind, previousFingerprint ?? ""]
       if (kind !== "deleted") identity.push(fingerprint)
       const id = `feishu-calendar:${await digest(identity)}`
       const pending = { ...current.pending, [eventId]: { previous: previousFingerprint } }
@@ -151,7 +152,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         id,
         pluginId: "feishu-calendar",
         integrationId: "feishu-calendar",
-        accountId,
+        accountId: integrationAccountId,
         deliveryId: id,
         eventType: `calendar.event.${kind}`,
         resource: { kind: "calendar", id: calendarId },
@@ -223,7 +224,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         if (mode === "incremental" && Object.keys(recovering.pending ?? {}).length)
           syncCursorInvalid()
         try {
-          const client = await connectedCalendarClient(host, accountId, abort)
+          const client = await connectedCalendarClient(host, integrationAccountId, abort)
           const result = await client.listEvents(calendarId, {
             anchorTime: "0",
             syncToken: mode === "incremental" ? cursor : undefined,
@@ -306,7 +307,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       },
       async complete({ signal: abort }) {
         try {
-          const health = await host.integrations.checkAccountHealth(accountId)
+          const health = await host.integrations.checkAccountHealth(integrationAccountId)
           if (health.health !== "healthy")
             throw Object.assign(new Error("Calendar read access is unavailable"), {
               name:
@@ -314,7 +315,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
                   ? "ConsumerGrantRequired"
                   : "CalendarConnectionUnavailable",
             })
-          const latest = await calendarConnection(host, accountId)
+          const latest = await calendarConnection(host, integrationAccountId)
           if (latest.ref !== connection.ref || latest.revision !== connection.revision)
             throw Object.assign(new Error("Calendar connection revision changed"), {
               name: "ConnectionRevisionChanged",
@@ -339,7 +340,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       if (outcome.status === "cancelled" && !failure) {
         // Not our caller: the Host ended the run (a revoked grant, a
         // disconnect or a purge). Report why, so the account shows it.
-        const health = await host.integrations.checkAccountHealth(accountId)
+        const health = await host.integrations.checkAccountHealth(integrationAccountId)
         if (health.health !== "healthy")
           failure = Object.assign(new Error("Calendar read access is unavailable"), {
             name:
@@ -365,7 +366,13 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
     }
     const latest = await state()
     await host.storage.set<SyncState>(storageKey, { version: 2, fingerprints: latest.fingerprints })
-    return { accountId, calendarId, mode: outcome.mode, pages: outcome.pages, published }
+    return {
+      accountId: integrationAccountId,
+      calendarId,
+      mode: outcome.mode,
+      pages: outcome.pages,
+      published,
+    }
   }
 
   /** Wait for `promise` unless `signal` aborts first; never cancels `promise`. */
@@ -395,7 +402,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
   }
 
   function syncCalendar(
-    accountId: string,
+    integrationAccountId: string,
     calendarId: string,
     signal?: AbortSignal
   ): Promise<CalendarSyncResult> {
@@ -404,18 +411,18 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
     } catch (error) {
       return Promise.reject(error)
     }
-    const key = JSON.stringify([accountId, calendarId])
+    const key = JSON.stringify([integrationAccountId, calendarId])
     const existing = running.get(key)
     // Every caller of this transport left and it is winding down: wait for it
     // to settle, then start a fresh one rather than joining a cancelled run.
     if (existing?.controller.signal.aborted)
       return untilAborted(existing.settled, signal).then(() =>
-        syncCalendar(accountId, calendarId, signal)
+        syncCalendar(integrationAccountId, calendarId, signal)
       )
     let shared = existing
     if (!shared) {
       const controller = new AbortController()
-      const promise = scan(accountId, calendarId, withLifecycle(controller.signal))
+      const promise = scan(integrationAccountId, calendarId, withLifecycle(controller.signal))
       const entry = {
         promise,
         settled: promise.then(

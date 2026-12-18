@@ -138,7 +138,7 @@ export interface MeetingRuntimeDeps {
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   clientFactory?: (
     ctx: PluginContext,
-    accountId: string,
+    integrationAccountId: string,
     issuer: string,
     signal?: AbortSignal
   ) => FeishuMeetingClient
@@ -181,9 +181,10 @@ export class MeetingRuntime {
     this.store = new MeetingStore(ctx.dexie, this.now)
     this.clientFactory =
       deps.clientFactory ??
-      ((pluginCtx, accountId, issuer, signal) =>
+      ((pluginCtx, integrationAccountId, issuer, signal) =>
         new FeishuMeetingClient(
-          (url, init) => pluginCtx.integrations.authenticatedRequest(accountId, url, init),
+          (url, init) =>
+            pluginCtx.integrations.authenticatedRequest(integrationAccountId, url, init),
           issuer,
           signal,
           this.now
@@ -326,12 +327,14 @@ export class MeetingRuntime {
     }
     const meetingNumber = parsedInvite.link.meetingNumber
 
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+    const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
       connectionRef: input.connectionRef,
     })
-    const botInfo = await probeBotDisplayName(this.ctx, accountId, connection.issuer).catch(
-      () => ({}) as { appName?: string }
-    )
+    const botInfo = await probeBotDisplayName(
+      this.ctx,
+      integrationAccountId,
+      connection.issuer
+    ).catch(() => ({}) as { appName?: string })
     const canonicalUrls = buildFeishuMeetingUrl(meetingNumber, connection.issuer)
     const officialUrl = canonicalUrls.officialUrl
 
@@ -362,7 +365,7 @@ export class MeetingRuntime {
       ref: {
         provider: "feishu",
         integrationId: INTEGRATION_ID,
-        accountId,
+        accountId: integrationAccountId,
         connectionRef: connection.ref,
         connectionRevision: connection.revision,
         principalKind: "bot",
@@ -457,7 +460,7 @@ export class MeetingRuntime {
           "Session is missing bound bot connection or meeting number."
         )
       }
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: initialSession.ref.connectionRef,
         expectedRevision: initialSession.ref.connectionRevision,
         expectedIssuer: initialSession.ref.issuer,
@@ -477,7 +480,7 @@ export class MeetingRuntime {
         return { session: dispatch.session, operation: dispatch.operation }
       }
 
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const joined = await client.joinBot({
         meetingNumber: initialSession.ref.number,
         password,
@@ -633,11 +636,11 @@ export class MeetingRuntime {
       if (!fenced.session.ref.connectionRef) {
         throw new MeetingError("needs-grant", "Connection reference is missing for remote leave.")
       }
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: fenced.session.ref.connectionRef,
         expectedIssuer: fenced.session.ref.issuer,
       })
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const leaveRes = await client.leaveBot(instanceId)
 
       const updated = await this.store.transitionSession({
@@ -775,11 +778,11 @@ export class MeetingRuntime {
     // 4. Read-only active lookup via `/bots/user_active` when a target user open_id is known.
     const userOpenId = input.readbackUserOpenId?.trim() || session.readbackUserOpenId
     if (userOpenId && session.ref.connectionRef) {
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: session.ref.connectionRef,
         expectedIssuer: session.ref.issuer,
       })
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const active = await client.listUserActive(userOpenId)
       const matches = active.filter((item) => {
         if (session.ref.instanceId && item.meetingId === session.ref.instanceId) return true
@@ -875,7 +878,7 @@ export class MeetingRuntime {
 
       const config = this.getConfig()
       const generation = session.generation
-      const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+      const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
         connectionRef: session.ref.connectionRef,
         expectedRevision: session.ref.connectionRevision,
         expectedIssuer: session.ref.issuer,
@@ -883,7 +886,7 @@ export class MeetingRuntime {
       const poller = this.pollers.get(sessionId)
       const client = this.clientFactory(
         this.ctx,
-        accountId,
+        integrationAccountId,
         connection.issuer,
         poller?.controller.signal
       )
@@ -984,7 +987,7 @@ export class MeetingRuntime {
 
     const config = this.getConfig()
     const generation = session.generation
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+    const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
       connectionRef: session.ref.connectionRef,
       expectedRevision: session.ref.connectionRevision,
       expectedIssuer: session.ref.issuer,
@@ -993,7 +996,7 @@ export class MeetingRuntime {
     const poller = this.pollers.get(sessionId)
     const client = this.clientFactory(
       this.ctx,
-      accountId,
+      integrationAccountId,
       connection.issuer,
       poller?.controller.signal
     )
@@ -1081,7 +1084,7 @@ export class MeetingRuntime {
       )
     }
 
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+    const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
       connectionRef: session.ref.connectionRef,
       expectedRevision: session.ref.connectionRevision,
       expectedIssuer: session.ref.issuer,
@@ -1102,7 +1105,7 @@ export class MeetingRuntime {
     })
 
     try {
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const res = await client.sendText({
         meetingId: session.ref.instanceId,
         text: trimmed,
@@ -1448,7 +1451,7 @@ export class MeetingRuntime {
         "In-meeting reactions require an active joined Feishu bot session."
       )
     }
-    const { connection, accountId } = await verifyBoundBotConnection(this.ctx, {
+    const { connection, integrationAccountId } = await verifyBoundBotConnection(this.ctx, {
       connectionRef: session.ref.connectionRef,
       expectedRevision: session.ref.connectionRevision,
       expectedIssuer: session.ref.issuer,
@@ -1468,7 +1471,7 @@ export class MeetingRuntime {
       updatedAt: at,
     })
     try {
-      const client = this.clientFactory(this.ctx, accountId, connection.issuer)
+      const client = this.clientFactory(this.ctx, integrationAccountId, connection.issuer)
       const res = await client.sendReaction({
         meetingId: session.ref.instanceId,
         emojiType,
