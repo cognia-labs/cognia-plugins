@@ -17,7 +17,8 @@
 //    kit was built with: the esbuild and Tailwind versions its toolchain
 //    records, and every exact dependency version its packages declare (an
 //    override or catalog entry in pnpm-workspace.yaml can force another one on
-//    the SDK). It reads node_modules, so it runs after `pnpm install`.
+//    the SDK). Also verify the installed package bytes, since kit revisions
+//    can share an SDK version. Run this after `pnpm install`.
 // 4. `.pnpmfile.mjs` refuses every `pnpm install` while `.vendor/authoring-kit/`
 //    is not the pinned kit (`assertKitPinned`), so pulling a new pin without
 //    rerunning this script fails loudly instead of rewriting pnpm-lock.yaml.
@@ -28,7 +29,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { bootstrapAuthoringKit, readAuthoringKit, verifyAuthoringKitFiles } from "./plugin/bootstrap-authoring-kit.mjs"
+import { bootstrapAuthoringKit, readAuthoringKit, verifyAuthoringKitFiles, verifyInstalledAuthoringPackages } from "./plugin/bootstrap-authoring-kit.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 export const KIT_PIN = "authoring-kit.lock.json"
@@ -40,6 +41,15 @@ export const TOOLING_DIRECTORY = "scripts/build"
 export const TOOLING_STAMP = ".kit-tooling.json"
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
+
+/** The repository lock always names an immutable kit, including on cache hits. */
+export function readKitPin(root = ROOT) {
+  const pin = JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8"))
+  const match = /^https:\/\/raw\.githubusercontent\.com\/cognia-labs\/cognia-plugins\/[a-f0-9]{40}\/([a-f0-9]{64})\/authoring-kit\.json$/.exec(pin?.url)
+  if (pin?.schema !== 1 || typeof pin.url !== "string" || !match || match[1] !== pin.sha256)
+    throw new Error(`${KIT_PIN} must name a commit-pinned kit URL matching its SHA-256`)
+  return pin
+}
 
 /** The kit's tooling as repository-relative destination → bytes. */
 function kitTooling(kitRoot, manifest) {
@@ -115,7 +125,7 @@ export function installKitTooling({ root, kitRoot, manifest, kitSha256 }) {
  * and nothing else.
  */
 export function assertKitTooling({ root = ROOT, kitSha256 } = {}) {
-  kitSha256 ??= JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8")).sha256
+  kitSha256 ??= readKitPin(root).sha256
   const fix = "; run `node scripts/bootstrap.mjs`"
   if (!fs.existsSync(stampPath(root))) throw new Error(`${TOOLING_DIRECTORY}/ was not installed by this bootstrap${fix}`)
   const stamp = JSON.parse(fs.readFileSync(stampPath(root), "utf8"))
@@ -138,7 +148,7 @@ export function assertKitTooling({ root = ROOT, kitSha256 } = {}) {
  * integrity in pnpm-lock.yaml. `.pnpmfile.mjs` calls this before resolution.
  */
 export function assertKitPinned({ root = ROOT, kitSha256 } = {}) {
-  kitSha256 ??= JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8")).sha256
+  kitSha256 ??= readKitPin(root).sha256
   const pinned = kitSha256.slice(0, 12)
   const fix = "; run `node scripts/bootstrap.mjs` before installing"
   const kitRoot = path.join(root, KIT_DIR)
@@ -179,11 +189,12 @@ function resolvedVersion(directory, name) {
  * resolved from where that package is installed.
  */
 export function assertKitDependencies({ root = ROOT, kitSha256 } = {}) {
-  kitSha256 ??= JSON.parse(fs.readFileSync(path.join(root, KIT_PIN), "utf8")).sha256
+  kitSha256 ??= readKitPin(root).sha256
   const manifestFile = path.join(root, KIT_DIR, "authoring-kit.json")
-  if (!fs.existsSync(manifestFile) || sha256(fs.readFileSync(manifestFile)) !== kitSha256)
+  const bytes = fs.existsSync(manifestFile) && fs.readFileSync(manifestFile)
+  if (!bytes || sha256(bytes) !== kitSha256)
     throw new Error(`${KIT_DIR} is not the pinned kit ${kitSha256.slice(0, 12)}; run \`node scripts/bootstrap.mjs\``)
-  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"))
+  const manifest = JSON.parse(bytes.toString("utf8"))
   const problems = []
   for (const [key, name] of Object.entries(KIT_TOOLCHAIN_PACKAGES)) {
     const expected = manifest.toolchain?.[key]
@@ -211,12 +222,13 @@ export function assertKitDependencies({ root = ROOT, kitSha256 } = {}) {
       `the install differs from kit ${kitSha256.slice(0, 12)}:\n  - ${problems.join("\n  - ")}\n` +
         "align package.json and pnpm-workspace.yaml (overrides, catalog) with the kit, then run `pnpm install`"
     )
+  verifyInstalledAuthoringPackages(root, manifest)
 }
 
 export async function bootstrap({ root = ROOT, fetchImpl } = {}) {
   const pinFile = path.join(root, KIT_PIN)
   const kitRoot = path.join(root, KIT_DIR)
-  const pin = JSON.parse(fs.readFileSync(pinFile, "utf8"))
+  const pin = readKitPin(root)
   const { cached } = await bootstrapAuthoringKit({
     pinFile,
     target: kitRoot,
@@ -229,9 +241,10 @@ export async function bootstrap({ root = ROOT, fetchImpl } = {}) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.includes("--check")) {
     try {
-      assertKitTooling()
-      assertKitPinned()
-      assertKitDependencies()
+      const options = { kitSha256: readKitPin().sha256 }
+      assertKitTooling(options)
+      assertKitPinned(options)
+      assertKitDependencies(options)
     } catch (error) {
       console.error(`[bootstrap] ${error.message}`)
       process.exit(1)

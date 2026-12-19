@@ -3,13 +3,19 @@ import { existsSync, statSync } from "node:fs"
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
 import { KIT_DIR, KIT_PIN, assertKitDependencies, assertKitPinned, assertKitTooling, bootstrap, installKitTooling } from "./bootstrap.mjs"
 import { hooks as pnpmfileHooks } from "../.pnpmfile.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex")
+
+function kitPin(sha256, revision = "a".repeat(40)) {
+  return { schema: 1, sha256, url: `https://raw.githubusercontent.com/cognia-labs/cognia-plugins/${revision}/${sha256}/authoring-kit.json` }
+}
 
 async function makeKit(scratch, name, tools) {
   const kitRoot = join(scratch, name)
@@ -111,9 +117,13 @@ test("bootstraps the pinned kit and its tooling into a fresh checkout", async ()
   const pin = JSON.parse(await readFile(join(root, KIT_PIN), "utf8"))
   const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-bootstrap-"))
   try {
-    const source = pathToFileURL(join(root, KIT_DIR, "authoring-kit.json")).href
-    await writeFile(join(scratch, KIT_PIN), JSON.stringify({ ...pin, url: source }))
-    const first = await bootstrap({ root: scratch })
+    const source = new URL(".", pin.url).href
+    const fetchImpl = async (url) => {
+      assert.ok(url.href.startsWith(source))
+      return new Response(await readFile(join(root, KIT_DIR, decodeURIComponent(url.href.slice(source.length)))))
+    }
+    await writeFile(join(scratch, KIT_PIN), JSON.stringify(pin))
+    const first = await bootstrap({ root: scratch, fetchImpl })
     assert.equal(first.cached, false)
     assert.equal(first.kitSha256, pin.sha256)
     assert.ok(first.tooling.written.includes("scripts/build/plugin-artifact-contract.mjs"))
@@ -134,17 +144,19 @@ test("bootstraps the pinned kit and its tooling into a fresh checkout", async ()
  */
 async function makeInstall(scratch, { toolchain, sdkDependencies, rootPackages, sdkResolves }) {
   const repo = join(scratch, "repo")
+  const code = "export const sdk = 1"
+  const files = { "index.js": digest(code) }
   const manifest = {
     schema: 1,
     toolchain,
-    packages: [{ name: "@cognia/plugin-sdk", version: "0.3.0", file: "sdk.tgz", dependencies: sdkDependencies }],
+    packages: [{ name: "@cognia/plugin-sdk", version: "0.3.0", file: "sdk.tgz", files, dependencies: sdkDependencies }],
     files: {},
   }
   const bytes = JSON.stringify(manifest)
   await mkdir(join(repo, KIT_DIR), { recursive: true })
   await writeFile(join(repo, KIT_DIR, "authoring-kit.json"), bytes)
-  const kitSha256 = createHash("sha256").update(bytes).digest("hex")
-  await writeFile(join(repo, KIT_PIN), JSON.stringify({ schema: 1, sha256: kitSha256, url: "https://example.invalid/kit.json" }))
+  const kitSha256 = digest(bytes)
+  await writeFile(join(repo, KIT_PIN), JSON.stringify(kitPin(kitSha256)))
   const writePackage = async (directory, name, version) => {
     await mkdir(directory, { recursive: true })
     await writeFile(join(directory, "package.json"), JSON.stringify({ name, version, exports: { ".": "./index.js" } }))
@@ -153,6 +165,7 @@ async function makeInstall(scratch, { toolchain, sdkDependencies, rootPackages, 
     await writePackage(join(repo, "node_modules", name), name, version)
   const store = join(repo, "node_modules", ".pnpm", "@cognia+plugin-sdk@file+sdk.tgz", "node_modules")
   await writePackage(join(store, "@cognia", "plugin-sdk"), "@cognia/plugin-sdk", "0.3.0")
+  await writeFile(join(store, "@cognia", "plugin-sdk", "index.js"), code)
   for (const [name, version] of Object.entries(sdkResolves)) await writePackage(join(store, name), name, version)
   const { symlink } = await import("node:fs/promises")
   await mkdir(join(repo, "node_modules", "@cognia"), { recursive: true })
@@ -220,6 +233,15 @@ test("refuses to compare against a kit directory that is not the pinned kit", as
   }
 })
 
+test("refuses a stale SDK with the same version and matching dependencies before building", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-sdk-bytes-"))
+  t.after(() => rm(scratch, { recursive: true, force: true }))
+  const { repo } = await makeInstall(scratch, { toolchain: {}, sdkDependencies: {}, rootPackages: {}, sdkResolves: {} })
+  assertKitDependencies({ root: repo })
+  await writeFile(join(repo, "node_modules", "@cognia", "plugin-sdk", "index.js"), "export const sdk = 0")
+  assert.throws(() => assertKitDependencies({ root: repo }), /Authoring package differs from selected kit: @cognia\/plugin-sdk\/index.js/)
+})
+
 test("this checkout's install matches its pinned kit", () => {
   assertKitDependencies({ root })
 })
@@ -229,7 +251,6 @@ async function makePinnedKit(scratch, { tarball = "sdk 1\n", pinned = true } = {
   const repo = join(scratch, "repo")
   await mkdir(join(repo, KIT_DIR), { recursive: true })
   await writeFile(join(repo, KIT_DIR, "sdk.tgz"), tarball)
-  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex")
   const manifest = JSON.stringify({
     schema: 1,
     packages: [{ name: "@cognia/plugin-sdk", version: "0.3.0", file: "sdk.tgz" }],
@@ -238,7 +259,7 @@ async function makePinnedKit(scratch, { tarball = "sdk 1\n", pinned = true } = {
   await writeFile(join(repo, KIT_DIR, "authoring-kit.json"), manifest)
   const kitSha256 = digest(manifest)
   const pinSha256 = pinned ? kitSha256 : "4".repeat(64)
-  await writeFile(join(repo, KIT_PIN), JSON.stringify({ schema: 1, sha256: pinSha256, url: "https://example.invalid/kit.json" }))
+  await writeFile(join(repo, KIT_PIN), JSON.stringify(kitPin(pinSha256)))
   return { repo, kitSha256 }
 }
 
@@ -292,4 +313,17 @@ test(".pnpmfile.mjs refuses to resolve while the kit is not the pinned one", asy
 
 test("this checkout's vendored kit is the pinned one", () => {
   assertKitPinned({ root })
+})
+
+test("a cached kit cannot conceal a floating revision or a mismatched digest in the lock URL", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-kit-url-"))
+  t.after(() => rm(scratch, { recursive: true, force: true }))
+  const { repo, kitSha256 } = await makePinnedKit(scratch)
+  const pin = kitPin(kitSha256)
+  assertKitPinned({ root: repo })
+  for (const url of [kitPin(kitSha256, "authoring-kits").url, kitPin("b".repeat(64)).url, pin.url + "?raw=1"]) {
+    await writeFile(join(repo, KIT_PIN), JSON.stringify({ ...pin, url }))
+    assert.throws(() => assertKitPinned({ root: repo }), /commit-pinned/)
+    await assert.rejects(bootstrap({ root: repo }), /commit-pinned/)
+  }
 })
