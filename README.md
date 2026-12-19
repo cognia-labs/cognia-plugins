@@ -88,8 +88,10 @@ the pinned revision, and `pnpm cognia-plugins:check` refuses a copy edited in Co
 
 Dependency versions follow the pinned authoring kit: `node scripts/bootstrap.mjs --check`,
 `pnpm build` and `pnpm produce` refuse an install whose esbuild, Tailwind or
-authoring-package dependencies differ from the versions the kit was built with. Cognia's
-build applies the same rule to its own install, so both sides meet at the kit.
+authoring-package dependencies differ from the versions the kit was built with. They
+also verify the installed files against the kit manifest, since different builds can
+share the same SDK version. The lock URL must include the full `authoring-kits` commit
+and the manifest digest, even when the kit is already cached.
 
 Tests that depend on the main repository's modules or runtime are listed in
 `host-integration-tests.json`; they run there and are skipped here.
@@ -104,11 +106,11 @@ pnpm produce                                    # here: writes artifact/
 COGNIA_PLUGIN_ARTIFACTS="$PWD/artifact" pnpm dev   # in the Cognia checkout
 ```
 
-The same variable works for `pnpm tauri dev`, `pnpm build` and `pnpm mobile:prepare`. Cognia
-accepts the set only when its authoring kit pin (`lib/plugin/distribution/authoring-kit.json`)
-names the kit in this repository's `authoring-kit.lock.json` and its current sources still
-match that kit; otherwise staging stops with an authoring kit ABI mismatch and changes nothing.
-Rebuild and pin the kit in Cognia first, then update this repository's lock.
+The same variable works for `pnpm tauri dev`, `pnpm build` and `pnpm mobile:prepare`.
+Cognia checks the set against its runtime ABI, exports and product profile. A compatible
+release can use an older kit. The Host checks its own authoring pin against its current
+sources separately. A kit update here requires a new release before it can change
+Cognia's pinned plugin set.
 
 ## License
 
