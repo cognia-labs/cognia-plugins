@@ -194,6 +194,7 @@ export async function verifyBoundBotConnection(
   ctx: FeishuMeetingConnectionHost,
   expected: {
     connectionRef: string
+    expectedAccountId?: string
     expectedRevision?: number
     expectedIssuer?: string
   }
@@ -230,8 +231,17 @@ export async function verifyBoundBotConnection(
   if (expected.expectedIssuer && connection.issuer !== expected.expectedIssuer) {
     throw new MeetingError("principal-mismatch", "Bound Feishu connection issuer changed.")
   }
-  const integrationAccountId = await ensureIntegrationAccountForBot(ctx, connection)
-  return { connection, integrationAccountId }
+  // Background work must never create, re-enable, or silently rebind an account.
+  const account = (await ctx.integrations.listAccounts(INTEGRATION_ID)).find(
+    (candidate) =>
+      candidate.enabled &&
+      candidate.connectionId === connection.ref &&
+      (!("expectedAccountId" in expected) || candidate.id === expected.expectedAccountId)
+  )
+  if (!account) {
+    throw new MeetingError("needs-grant", "Bound Feishu bot account is disabled or missing.")
+  }
+  return { connection, integrationAccountId: account.id }
 }
 
 export async function probeBotDisplayName(
@@ -245,5 +255,5 @@ export async function probeBotDisplayName(
     issuer,
     signal
   )
-  return client.getBotInfo()
+  return client.getBotInfo().catch(() => ({}))
 }
