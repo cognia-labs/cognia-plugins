@@ -12,6 +12,7 @@
     "produce": "node scripts/bootstrap.mjs --check && node scripts/plugin/artifacts/produce.mjs --kit .vendor/authoring-kit --repository cognia-labs/cognia-plugins --out artifact",
     "typecheck": "tsc6 -p tsconfig.json",
     "test": "jest",
+    "test:host": "node scripts/test-host.mjs",
     "test:node": "node scripts/test-node.mjs",
     "test:python": "node scripts/test-python.mjs"
   },
