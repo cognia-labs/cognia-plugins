@@ -384,12 +384,12 @@ packages:
     resolution: {integrity: sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==}
 
   '@cognia/github-bot-kit@file:.vendor/authoring-kit/cognia-github-bot-kit-0.0.0.tgz':
-    resolution: {integrity: sha512-69zCI9LsVu7DYNEroWuCeqCpV4qPB/MsP/aM4bIrn7WAoZkKKfQpHUupZYevVmPO4RuHhIzwxlAjwyejMknDgA==, tarball: file:.vendor/authoring-kit/cognia-github-bot-kit-0.0.0.tgz}
+    resolution: {integrity: sha512-BgVXAal+BHuuClY97Ljn3dZtK+aDCabWxGafroIFzw0Dey4adRU6u2tPsR3NuwNkVnAbvzoapDacngyU3IB2Ww==, tarball: file:.vendor/authoring-kit/cognia-github-bot-kit-0.0.0.tgz}
     version: 0.0.0
     engines: {node: '>=26.0.0'}
 
   '@cognia/plugin-sdk@file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz':
-    resolution: {integrity: sha512-aWzp5jh5OO4T/qWyywey9pTEK1ObhzKMJO/99C2Hmq0EMwmKDoz3RnxCqsB8/CDwsDPXeUgK6w1WBrIaQRqU7A==, tarball: file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz}
+    resolution: {integrity: sha512-9QhmlqrlyIsuGFSzBArLakH3wMUTLHQRVwLM1OagJH3bclqJ0k79TOJJ4AcPs0u/IZ1ruLFTq7Lx0cJDPN3s3A==, tarball: file:.vendor/authoring-kit/cognia-plugin-sdk-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=26.0.0'}
 

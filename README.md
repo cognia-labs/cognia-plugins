@@ -102,11 +102,6 @@ The command checks the artifact against the target Host, compares the source
 and lockfile digests and runs both the Host Jest and Node suites. It refuses
 stale input and never synchronizes the mirror or publishes a release.
 
-When migrating from the kit used by v0.2.9 to a Host without the pet interaction
-API, retire `plugins/pet-daily-quests` in the same change as the kit update.
-The old kit still requires this directory. The new profile has 59 browser
-entries and the new SDK no longer exposes the quest and reward APIs.
-
 ### Trying a set in Cognia
 
 Cognia's build stages a plugin set produced anywhere when `COGNIA_PLUGIN_ARTIFACTS` (or
