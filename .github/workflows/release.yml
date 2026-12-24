@@ -4,7 +4,9 @@ name: Release
 # The set is produced on Linux and macOS from the same commit, and the release
 # is created only if both archives are byte-for-byte identical. A tag that
 # already has a release is refused: published bytes are never replaced.
-# A manual run produces and compares the set as v0.0.0 without publishing.
+# The plugin marketplace is built, compared and published with it, as a commit
+# on top of the `marketplace` branch.
+# A manual run produces and compares both as v0.0.0 without publishing.
 
 on:
   push:
@@ -58,11 +60,20 @@ jobs:
         run: |
           pnpm produce
           node scripts/release.mjs pack --set artifact --tag "$TAG" --out release
+      - name: Build the marketplace tree
+        run: |
+          pnpm marketplace build --out marketplace
+          tar -cf marketplace.tar -C marketplace .
       # The archive carries the executable bits; upload-artifact would drop them.
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ runner.os }}
           path: release/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: marketplace-${{ runner.os }}
+          path: marketplace.tar
           if-no-files-found: error
 
   compare:
@@ -90,6 +101,17 @@ jobs:
             tar -xzf "release-$os/$archive" -C "unpacked-$os"
           done
           node scripts/release.mjs compare unpacked-Linux/plugin-artifacts unpacked-macOS/plugin-artifacts
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: marketplace-*
+      - name: Marketplace trees are identical
+        run: |
+          set -euo pipefail
+          for os in Linux macOS; do
+            mkdir -p "tree-$os"
+            tar -xf "marketplace-$os/marketplace.tar" -C "tree-$os"
+          done
+          node scripts/release.mjs compare tree-Linux tree-macOS
 
   release:
     name: Publish
@@ -129,3 +151,31 @@ jobs:
           node scripts/release.mjs notes release/release.json > notes.md
           # Refuses a published release, resumes the draft a failed run left.
           node scripts/release.mjs publish --tag "$TAG" --dir release --notes notes.md
+
+  # A job of its own, so that a failed push is retried without the release,
+  # which refuses to run twice.
+  marketplace:
+    name: Publish the marketplace
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: marketplace
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v8
+        with:
+          name: marketplace-Linux
+      - name: Commit the tree to the marketplace branch
+        run: |
+          set -euo pipefail
+          mkdir marketplace
+          tar -xf marketplace.tar -C marketplace
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node scripts/marketplace.mjs publish --dir marketplace

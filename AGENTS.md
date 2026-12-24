@@ -21,7 +21,10 @@ never from plugin sources.
    failure the Host shares; report it instead.
 4. **Do not touch `scripts/build/`.** It holds the kit's tooling, written by
    `node scripts/bootstrap.mjs`.
-5. **Dependency versions follow the authoring kit.** The kit records the toolchain and the
+5. **A frontend plugin the app does not ship is placed in `marketplace-plugins.json`**, listed
+   or unlisted with a reason. Publishing the marketplace pushes to a public branch; leave it
+   to the release workflow.
+6. **Dependency versions follow the authoring kit.** The kit records the toolchain and the
    exact dependency versions its packages were built with; `node scripts/bootstrap.mjs
 --check`, `pnpm build` and `pnpm produce` refuse an install that differs. To move one,
    rebuild the kit in the Host with the new version, pin it here (below), then align

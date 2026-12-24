@@ -9,6 +9,7 @@ node_modules
 # Build output
 /packages-out/
 /artifact/
+/marketplace/
 /coverage/
 dist
 # Package-owned static inputs may retain a runtime dist/ path (icon themes).

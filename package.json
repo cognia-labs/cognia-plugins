@@ -9,6 +9,7 @@
   "scripts": {
     "bootstrap": "node scripts/bootstrap.mjs",
     "build": "node scripts/build.mjs",
+    "marketplace": "node scripts/marketplace.mjs",
     "produce": "node scripts/bootstrap.mjs --check && node scripts/plugin/artifacts/produce.mjs --kit .vendor/authoring-kit --repository cognia-labs/cognia-plugins --out artifact",
     "typecheck": "tsc6 -p tsconfig.json",
     "test": "jest",

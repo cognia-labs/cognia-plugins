@@ -1,0 +1,29 @@
+{
+  "$comment": "What `node scripts/marketplace.mjs` lists in the plugin marketplace. Every frontend plugin the app does not ship belongs to one of the two groups: `listed` by directory, or `unlisted` with the reason people should not be offered it.",
+  "name": "Cognia Plugins",
+  "owner": "Cognia Labs",
+  "listed": [
+    "agentic-delivery",
+    "cognia-bugfix-review",
+    "cognia-meetings",
+    "cognia-rfc-toolkit",
+    "impeccable",
+    "kimi-subscription",
+    "mimo-subscription",
+    "minimax-subscription",
+    "volcengine-subscription",
+    "zhipu-subscription"
+  ],
+  "unlisted": {
+    "cognia-character-seeds": "Author reference for the character-pack capability; its packs are demos.",
+    "example-auth-provider": "Author reference.",
+    "example-backup-destination": "Author reference.",
+    "example-docs-provider": "Author reference.",
+    "example-issue-sync": "Author reference.",
+    "example-sync": "Author reference.",
+    "external-agent-adapter-example": "Author reference.",
+    "external-agent-preset-example": "Author reference.",
+    "pi-latex-workbench": "Its manifest is UNLICENSED and it carries a vendored upstream snapshot; list it once redistribution is settled.",
+    "test-lsp-contribution": "Test fixture."
+  }
+}

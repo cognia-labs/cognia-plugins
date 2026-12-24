@@ -48,6 +48,8 @@ jobs:
         run: pnpm build
       - name: Artifact set
         run: pnpm produce
+      - name: Marketplace tree
+        run: pnpm marketplace build --out marketplace
       - uses: actions/upload-artifact@v7
         with:
           name: plugin-artifacts-${{ github.sha }}

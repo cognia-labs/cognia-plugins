@@ -14,6 +14,9 @@ artifact set that Cognia ships.
   SHA-256, and every file is verified when it is downloaded.
 - **Standalone packages.** `pnpm build` packages each frontend plugin against the kit's
   contract into `packages-out/`. A build that reads a file outside this repository fails.
+- **Marketplace.** `pnpm marketplace build` packages the plugins Cognia does not ship, with
+  the `marketplace.json` catalog its Discover page reads. A tagged release publishes them to
+  the `marketplace` branch.
 - **Artifact set.** `pnpm produce` writes the plugin artifact set to `artifact/`: the
   browser built-in bundles and their index, the plugin icons and the desktop-bundled
   plugins. A tagged release publishes it, and Cognia builds from the release it pins.
@@ -47,6 +50,7 @@ that check, pnpm would quietly rewrite the kit packages' integrity in `pnpm-lock
 | `pnpm test:python` | Run the Python plugin tests against the kit's SDK wheel     |
 | `pnpm build`       | Build the standalone plugin packages into `packages-out/`   |
 | `pnpm produce`     | Produce the plugin artifact set into `artifact/`            |
+| `pnpm marketplace` | Build the marketplace tree, or publish it to its branch     |
 
 ## Releases
 
@@ -65,6 +69,28 @@ rerun after a failed publish finishes the draft it left, once every asset it alr
 matches this run byte for byte. A new
 plugin build is always a new version.
 
+## Marketplace
+
+Cognia users subscribe to `cognia-labs/cognia-plugins@marketplace` to install plugins that
+do not come with the app. An install copies a directory from that branch without building
+it, so the branch holds built packages. This branch, `main`, has only their sources, and
+Cognia refuses to install those.
+
+`marketplace-plugins.json` decides what is offered. Every frontend plugin the app does not
+ship is either `listed`, or `unlisted` with a reason; the build and the tests fail for a
+plugin that is neither. Python and WASM plugins are not offered yet.
+
+```bash
+pnpm marketplace build --out marketplace      # build and check the tree
+pnpm marketplace publish --dir marketplace    # commit it to the branch and push
+```
+
+The build refuses a package that Cognia's installer would refuse: an entry that is missing
+or still TypeScript, a text file over 1 MB, or more than 2,000 entries. The release workflow
+publishes after the release itself. It adds a commit and never rewrites the branch, because
+an installed plugin records the commit it came from. Raise a plugin's `version` when its
+files change: publishing warns about a plugin whose files changed under the same version.
+
 ## Repository layout
 
 | Path                          | Contents                                                      |
@@ -74,6 +100,7 @@ plugin build is always a new version.
 | `scripts/*.mjs`               | Bootstrap, build, test and release entry points               |
 | `scripts/build/`              | Kit tooling installed by the bootstrap (not committed)        |
 | `authoring-kit.lock.json`     | Authoring kit pin                                             |
+| `marketplace-plugins.json`    | Which plugins the marketplace offers                          |
 | `host-integration-tests.json` | Tests that run only in the main Cognia repository             |
 | `host-sync-paths.txt`         | The paths taken over from the Host, which it mirrors until P5 |
 
