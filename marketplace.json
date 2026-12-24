@@ -1,0 +1,80 @@
+{
+  "name": "Cognia Plugins",
+  "owner": "Cognia Labs",
+  "builtFrom": {
+    "revision": "6e12a68d8e71dc17baa83739dc62f1a9092b485e",
+    "kitSha256": "0a7dd27fa93f3c8e1c3e22ca1fcb3a09b087b9355790dbbe1ecec9ebb333b387"
+  },
+  "plugins": [
+    {
+      "name": "Agentic Delivery",
+      "id": "agentic-delivery",
+      "source": "plugins/agentic-delivery",
+      "version": "0.1.0",
+      "description": "Deliver a local issue end to end: check it is ready, plan with a person's approval, run an agent or a Squad in an isolated worktree, review and check the change, open a pull request and complete the issue when a person accepts it."
+    },
+    {
+      "name": "Bugfix Review",
+      "id": "cognia-bugfix-review",
+      "source": "plugins/cognia-bugfix-review",
+      "version": "0.1.0",
+      "description": "Audit-only bugfix review: a skill that hands the review to an isolated, read-only reviewer subagent, which statically judges whether the reviewed changes resolve the original bug report and answers in the user's language. The full report is saved as a chat artifact (or returned in chat when artifacts are unavailable) — nothing is written into the reviewed repository. Desktop only; install it with the Cognia CLI (see README)."
+    },
+    {
+      "name": "Impeccable",
+      "id": "cognia-impeccable",
+      "source": "plugins/cognia-impeccable",
+      "version": "0.1.0",
+      "description": "Impeccable 4.0.4 design guidance and anti-pattern detection for frontend critique, audit, refinement, and design direction. The Cognia adapter excludes live-browser automation and hooks."
+    },
+    {
+      "name": "Kimi Code Subscription",
+      "id": "cognia-kimi-subscription",
+      "source": "plugins/cognia-kimi-subscription",
+      "version": "0.3.0",
+      "description": "Kimi Code membership accounts, models, and plan usage. Separate from Moonshot pay-as-you-go API."
+    },
+    {
+      "name": "Meetings",
+      "id": "cognia-meetings",
+      "source": "plugins/cognia-meetings",
+      "version": "1.0.0",
+      "description": "Governed Feishu AI bot text attendance, private transcript summaries, and multi-platform personal meeting entry."
+    },
+    {
+      "name": "Xiaomi MiMo Token Plan",
+      "id": "cognia-mimo-subscription",
+      "source": "plugins/cognia-mimo-subscription",
+      "version": "0.1.0",
+      "description": "Xiaomi MiMo Token Plan subscription accounts (Personal & Team) across China, Singapore, and Europe clusters, separate from pay-as-you-go API."
+    },
+    {
+      "name": "MiniMax M Plan Subscription",
+      "id": "cognia-minimax-subscription",
+      "source": "plugins/cognia-minimax-subscription",
+      "version": "0.1.0",
+      "description": "MiniMax M Plan subscription accounts (including legacy Token Plan), using Subscription Keys rather than pay-as-you-go API Keys."
+    },
+    {
+      "name": "RFC Toolkit",
+      "id": "cognia-rfc-toolkit",
+      "source": "plugins/cognia-rfc-toolkit",
+      "version": "0.1.0",
+      "description": "Structured technical-design (RFC) skills: task-type-aware planning guides and output templates, a self-critique checklist, and a syntax-safe Mermaid diagram generator. Ported from the aiden-plugins arch bundle with vendor-specific tooling removed. Desktop only; install it with the Cognia CLI (see README)."
+    },
+    {
+      "name": "Volcengine Ark / BytePlus Plan",
+      "id": "cognia-volcengine-subscription",
+      "source": "plugins/cognia-volcengine-subscription",
+      "version": "0.1.0",
+      "description": "Volcengine Ark Agent Plan (Personal & Enterprise), Coding Plan, and BytePlus ModelArk Coding Plan subscription accounts, separate from pay-as-you-go /api/v3 billing."
+    },
+    {
+      "name": "Zhipu / Z.ai Coding Plan",
+      "id": "cognia-zhipu-subscription",
+      "source": "plugins/cognia-zhipu-subscription",
+      "version": "0.1.0",
+      "description": "GLM Coding Plan subscription accounts for BigModel and Z.ai, separate from standard pay-as-you-go API."
+    }
+  ]
+}

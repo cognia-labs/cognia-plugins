@@ -1,0 +1,110 @@
+{
+  "id": "cognia-rfc-toolkit",
+  "name": "RFC Toolkit",
+  "nameKey": "manifest.name",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "Structured technical-design (RFC) skills: task-type-aware planning guides and output templates, a self-critique checklist, and a syntax-safe Mermaid diagram generator. Ported from the aiden-plugins arch bundle with vendor-specific tooling removed. Desktop only; install it with the Cognia CLI (see README).",
+  "descriptionKey": "manifest.description",
+  "type": "frontend",
+  "capabilities": [
+    "skills"
+  ],
+  "main": "dist/index.js",
+  "author": "cognia-next",
+  "license": "MIT",
+  "minAppVersion": "0.1.0",
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "permissions": [],
+  "activationEvents": [
+    "startup"
+  ],
+  "runtimeCompatibility": {
+    "browser": {
+      "availability": "blocked",
+      "reason": "Skill bundles are read from the plugin directory through the desktop filesystem bridge."
+    },
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "mobile": {
+      "availability": "blocked",
+      "reason": "Skill bundles are read from the plugin directory through the desktop filesystem bridge."
+    }
+  },
+  "skills": [
+    {
+      "id": "cognia-rfc-toolkit:rfc-write-plan",
+      "slug": "rfc-write-plan",
+      "name": "RFC: write a design plan",
+      "description": "Write a technical proposal, design doc, or structured plan for a bug fix, new feature, or refactor: loads the matching task guide and template, researches the codebase, and writes the document to the path you give.",
+      "source": {
+        "kind": "local-bundle",
+        "path": "skills/rfc-write-plan"
+      },
+      "allowedTools": [
+        "Read",
+        "Write",
+        "Edit",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Task",
+        "dispatch_agent"
+      ]
+    },
+    {
+      "id": "cognia-rfc-toolkit:rfc-reflect",
+      "slug": "rfc-reflect",
+      "name": "RFC: critique a proposal",
+      "description": "Critically review a draft design or RFC for completeness, soundness, and whether the gathered knowledge is sufficient and correctly applied.",
+      "source": {
+        "kind": "local-bundle",
+        "path": "skills/rfc-reflect"
+      }
+    },
+    {
+      "id": "cognia-rfc-toolkit:mermaid-visualizer",
+      "slug": "mermaid-visualizer",
+      "name": "Mermaid diagrams",
+      "description": "Generate syntactically correct, cleanly laid-out Mermaid diagrams (flowcharts, sequence, state, and more).",
+      "source": {
+        "kind": "local-bundle",
+        "path": "skills/mermaid-visualizer"
+      },
+      "allowedTools": [
+        "Read",
+        "Bash"
+      ]
+    }
+  ],
+  "bundle_include": [
+    "README.md",
+    "skills/rfc-write-plan/SKILL.md",
+    "skills/rfc-write-plan/references/bugfix-guide.txt",
+    "skills/rfc-write-plan/references/bugfix-template.md",
+    "skills/rfc-write-plan/references/newfeature-guide.txt",
+    "skills/rfc-write-plan/references/newfeature-template.md",
+    "skills/rfc-write-plan/references/refactor.txt",
+    "skills/rfc-write-plan/references/refactor-template.md",
+    "skills/rfc-reflect/SKILL.md",
+    "skills/mermaid-visualizer/SKILL.md",
+    "skills/mermaid-visualizer/references/syntax-rules.md",
+    "assets/icon.png"
+  ],
+  "i18n": {
+    "locales": {
+      "en": {
+        "manifest.name": "RFC Toolkit",
+        "manifest.description": "Structured technical-design (RFC) skills: task-type-aware planning guides and output templates, a self-critique checklist, and a syntax-safe Mermaid diagram generator. Ported from the aiden-plugins arch bundle with vendor-specific tooling removed. Desktop only; install it with the Cognia CLI (see README)."
+      },
+      "zh-CN": {
+        "manifest.name": "RFC 工具箱",
+        "manifest.description": "结构化技术设计（RFC）技能：按任务类型的规划指南与输出模板、自检清单，以及语法安全的 Mermaid 图表生成器。移植自 aiden-plugins 架构包，去除了厂商专用工具。仅限桌面端；请用 Cognia CLI 安装（见 README）。"
+      }
+    }
+  }
+}
