@@ -15,9 +15,10 @@
  * Lifecycle: the declarative contributions (characterPacks / skills /
  * subagents / agentTeamTemplates / workflowTemplates) ride the manifest and
  * are registered by the plugin manager's overlay dispatch on enable — the
- * plugin never registers them a second time. Only the two workflow nodes are
- * registered imperatively, because a node executor carries a runtime
- * `execute` fn that the manifest can't hold.
+ * plugin never registers them a second time. The two workflow nodes are
+ * declared in plugin.json (`workflows.nodes[]`) and registered imperatively,
+ * because a node executor carries a runtime `execute` fn that the manifest
+ * can't hold.
  */
 
 import { definePlugin, definePluginManifest, type PluginContext } from "@cognia/plugin-sdk"

@@ -1,13 +1,9 @@
 /** @cognia-host-integration-test */
 import { REFACTOR_PIPELINE_TEMPLATE } from "./template"
 import { validateWorkflowTemplateRequires } from "@/lib/plugin/registries/workflow-template-registry"
-import {
-  addPluginCatalogEntry,
-  removePluginCatalogEntry,
-  type NodeCatalogEntry,
-} from "@/lib/workflow/nodes/catalog"
-import { projectPluginWorkflowTemplate } from "@/lib/workflow/templates/project-plugin-workflow-template"
+import { addPluginCatalogEntry, removePluginCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { validateGraphIntegrity } from "@/lib/workflow/definition/validate"
+import manifestJson from "../../plugin.json"
 import { nodeKind, PLUGIN_ID } from "../ids"
 import {
   APPROVE_VERDICT_PATTERN,
@@ -184,50 +180,34 @@ describe("REFACTOR_PIPELINE_TEMPLATE shape", () => {
     ])
   })
 
-  it("projects into a graph the host validator accepts (legal DAG, no illegal cycle)", () => {
-    const wf = projectPluginWorkflowTemplate({
-      id: REFACTOR_PIPELINE_TEMPLATE.id,
-      entry: REFACTOR_PIPELINE_TEMPLATE,
-      pluginId: PLUGIN_ID,
-    })
-    const result = validateGraphIntegrity(wf)
+  it("is a graph the host validator accepts (legal DAG, no illegal cycle)", () => {
+    const { nodes, edges, settings = {} } = REFACTOR_PIPELINE_TEMPLATE
+    const result = validateGraphIntegrity({ nodes, edges, settings } as unknown as Parameters<
+      typeof validateGraphIntegrity
+    >[0])
     expect(result.errors).toEqual([])
   })
 })
 
 describe("REFACTOR_PIPELINE_TEMPLATE requires resolution", () => {
-  const catalogEntry = {
-    kind: AGENT_TURN,
-    category: "plugin",
-    label: "Refactor Agent Turn",
-    description: "test",
-    iconName: "bot",
-    keywords: [],
+  const entries = manifestJson.workflows.nodes.map((node) => ({
+    ...node,
+    kind: nodeKind(node.kind),
     pluginId: PLUGIN_ID,
-    paramsSchema: {},
-  } as unknown as NodeCatalogEntry
-
-  const stopEntry = {
-    ...catalogEntry,
-    kind: PIPELINE_STOP,
-    label: "Stop pipeline (fail run)",
-  } as unknown as NodeCatalogEntry
+  })) as unknown as Array<Parameters<typeof addPluginCatalogEntry>[0]>
 
   afterEach(() => {
-    removePluginCatalogEntry(AGENT_TURN)
-    removePluginCatalogEntry(PIPELINE_STOP)
+    for (const entry of entries) removePluginCatalogEntry(entry.kind, entry.typeVersion)
   })
 
-  it("warns when the agent.turn node is not in the catalog", () => {
-    removePluginCatalogEntry(AGENT_TURN)
+  it("warns when the plugin's nodes are not in the catalog", () => {
     const result = validateWorkflowTemplateRequires(REFACTOR_PIPELINE_TEMPLATE)
     expect(result.ok).toBe(false)
     expect(result.warnings.some((w) => w.code === "missing-plugin-node")).toBe(true)
   })
 
   it("resolves once both plugin nodes are registered in the catalog", () => {
-    addPluginCatalogEntry(catalogEntry)
-    addPluginCatalogEntry(stopEntry)
+    for (const entry of entries) addPluginCatalogEntry(entry)
     const result = validateWorkflowTemplateRequires(REFACTOR_PIPELINE_TEMPLATE)
     expect(result.warnings).toEqual([])
     expect(result.ok).toBe(true)

@@ -46,6 +46,7 @@ function workflow(id: string): VisualWorkflow {
 }
 
 const EMPTY_CTX: PluginToolContext = { config: {} }
+let startStepId: string
 
 function findTool(tools: PluginToolRegistration[], name: string): PluginToolRegistration {
   const tool = tools.find((t) => t.name === name)
@@ -61,7 +62,7 @@ beforeEach(() => {
   workflowApi.runWorkflow = (...args) => runWorkflowMock(...args)
   configureWorkflowApi(workflowApi as never)
   const store = createEditorStore(workflow("wf_a"))
-  store.getState().addNode("trigger.manual", { x: 0, y: 0 })
+  startStepId = store.getState().addNode("trigger.manual", { x: 0, y: 0 })
   registerEditorStore("wf_a", store)
 })
 
@@ -80,37 +81,77 @@ describe("wf_run_workflow + wf_cancel_run", () => {
     )
   })
 
-  it("cancels a run that is still in flight", async () => {
-    // Hold the orchestrator open so the run is genuinely active while
-    // wf_cancel_run is invoked — the exact window the old code could not
-    // observe because it registered the controller after the await.
-    let capturedSignal: AbortSignal | undefined
-    let capturedRunId: string | undefined
-    let release: (() => void) | undefined
+  // Hold the orchestrator open so the run is genuinely active while
+  // `wf_cancel_run` is invoked. Both run tools registered the controller only
+  // after the await once, so there was never anything to cancel.
+  it.each(["wf_run_workflow", "wf_run_from_step"])(
+    "cancels a %s run that is still in flight",
+    async (toolName) => {
+      let capturedSignal: AbortSignal | undefined
+      let capturedRunId: string | undefined
+      let release: (() => void) | undefined
+      runWorkflowMock.mockImplementation(
+        async (input: { runId: string; signal: AbortSignal }) =>
+          new Promise((resolve) => {
+            capturedSignal = input.signal
+            capturedRunId = input.runId
+            release = () => resolve({ runId: input.runId, status: "cancelled" })
+          })
+      )
+
+      const tools = buildRunTools()
+      const runPromise = findTool(tools, toolName).execute({ stepId: startStepId }, EMPTY_CTX)
+      // Let the orchestrator mock capture its inputs.
+      await Promise.resolve()
+      expect(capturedRunId).toMatch(/^run_[A-Za-z0-9]{12}$/)
+
+      const cancel = (await findTool(tools, "wf_cancel_run").execute(
+        { runId: capturedRunId },
+        EMPTY_CTX
+      )) as { ok: boolean; wasActive: boolean }
+      expect(cancel).toEqual({ ok: true, runId: capturedRunId, wasActive: true })
+      expect(capturedSignal?.aborted).toBe(true)
+
+      release?.()
+      expect(await runPromise).toMatchObject({ ok: true, runId: capturedRunId })
+    }
+  )
+
+  it("starts a partial run at the requested step", async () => {
+    runWorkflowMock.mockImplementation(async (input: { runId?: string }) => ({
+      runId: input.runId,
+      status: "succeeded",
+    }))
+    const tool = findTool(buildRunTools(), "wf_run_from_step")
+    expect(await tool.execute({ stepId: startStepId }, EMPTY_CTX)).toMatchObject({
+      ok: true,
+      startedFrom: startStepId,
+    })
+    expect(runWorkflowMock).toHaveBeenCalledWith(expect.objectContaining({ startStepId }))
+
+    expect(await tool.execute({ stepId: "missing" }, EMPTY_CTX)).toMatchObject({
+      ok: false,
+      error: { code: "node-not-found" },
+    })
+    expect(runWorkflowMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops the run when the tool call itself is aborted", async () => {
     runWorkflowMock.mockImplementation(
       async (input: { runId: string; signal: AbortSignal }) =>
-        new Promise((resolve) => {
-          capturedSignal = input.signal
-          capturedRunId = input.runId
-          release = () => resolve({ runId: input.runId, status: "cancelled" })
-        })
+        new Promise((resolve) =>
+          input.signal.addEventListener("abort", () =>
+            resolve({ runId: input.runId, status: "cancelled" })
+          )
+        )
     )
-
-    const tools = buildRunTools()
-    const runPromise = findTool(tools, "wf_run_workflow").execute({}, EMPTY_CTX)
-    // Let the orchestrator mock capture its inputs.
-    await Promise.resolve()
-    expect(capturedRunId).toBeDefined()
-
-    const cancel = (await findTool(tools, "wf_cancel_run").execute(
-      { runId: capturedRunId },
-      EMPTY_CTX
-    )) as { ok: boolean; wasActive: boolean }
-    expect(cancel).toEqual({ ok: true, runId: capturedRunId, wasActive: true })
-    expect(capturedSignal?.aborted).toBe(true)
-
-    release?.()
-    await runPromise
+    const call = new AbortController()
+    const running = findTool(buildRunTools(), "wf_run_from_step").execute(
+      { stepId: startStepId },
+      { ...EMPTY_CTX, signal: call.signal }
+    )
+    call.abort()
+    expect(await running).toMatchObject({ ok: true, status: "cancelled" })
   })
 
   it("reports wasActive:false for an unknown run id", async () => {

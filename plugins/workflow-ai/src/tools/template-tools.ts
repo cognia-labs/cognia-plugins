@@ -105,7 +105,7 @@ export function buildTemplateTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
           const templateId = String(args.templateId ?? "")
@@ -124,10 +124,9 @@ export function buildTemplateTools(): PluginToolRegistration[] {
               },
             }
           }
-          const state = store.getState()
           const existing = {
-            nodeIds: new Set(state.nodes.map((n) => n.id)),
-            edgeIds: new Set(state.edges.map((e) => e.id)),
+            nodeIds: new Set(editor.nodes.map((n) => n.id)),
+            edgeIds: new Set(editor.edges.map((e) => e.id)),
           }
           const { ops } = templateToProposalOps(materialize.workflow, existing, shortId)
           const proposalId = nextProposalId()
@@ -137,7 +136,7 @@ export function buildTemplateTools(): PluginToolRegistration[] {
             workflowId,
             summary,
             ops,
-            baseRevision: workflowEditorRevision(state),
+            baseRevision: workflowEditorRevision(editor),
           })
           return {
             ok: true,

@@ -23,6 +23,7 @@ import {
   type StepExecutionResult,
 } from "@cognia/plugin-sdk"
 import { REFACTOR_ROLES, roleCharacterId, type RefactorRole } from "../characters/pack"
+import { declaredNode } from "./declaration"
 
 /** Unprefixed kind — the host prefixes the pluginId. */
 export const AGENT_TURN_KIND = "agent.turn"
@@ -141,51 +142,7 @@ export async function executeAgentTurn(
 
 export function createAgentTurnNode(runtime: AgentTurnRuntime) {
   return defineWorkflowNode({
-    kind: AGENT_TURN_KIND,
-    typeVersion: 1,
-    category: "plugin",
-    label: "Refactor Agent Turn",
-    description:
-      "Run a role persona as a synchronous, tool-enabled Claude turn scoped to the target repo. This is the node that actually edits code.",
-    iconName: "Bot",
-    keywords: ["refactor", "agent", "claude", "code", "edit", "go"],
-    desktopOnly: true,
-    retryable: false,
-    paramsSchema: {
-      type: "object",
-      properties: {
-        role: {
-          type: "string",
-          enum: [...REFACTOR_ROLES],
-          description: "Role persona to run (ignored when characterId is set).",
-        },
-        characterId: {
-          type: "string",
-          description: "Explicit character id; overrides role.",
-        },
-        prompt: { type: "string", description: "The instruction for this turn." },
-        cwd: {
-          type: "string",
-          description: "Absolute path to the target repo (becomes the agent's working directory).",
-        },
-        sessionId: {
-          type: "string",
-          description:
-            "Continue a session returned by this plugin for the same character; otherwise reuse/create one for this role and cwd.",
-        },
-        timeoutSec: {
-          type: "number",
-          description: "Turn timeout in seconds (default 600).",
-        },
-      },
-      required: ["prompt", "cwd"],
-      additionalProperties: false,
-    },
-    defaultParams: {
-      role: "refactorer",
-      prompt: "",
-      cwd: "{{ $vars.repoPath }}",
-    },
+    ...declaredNode(AGENT_TURN_KIND),
     execute: (ctx) => executeAgentTurn(ctx, runtime),
   })
 }

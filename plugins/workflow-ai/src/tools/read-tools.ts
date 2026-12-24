@@ -45,10 +45,9 @@ export function buildReadTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor: s } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const s = store.getState()
           return {
             ok: true,
             workflowId,
@@ -99,10 +98,9 @@ export function buildReadTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor: s } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const s = store.getState()
           return {
             ok: true,
             workflowId,
@@ -133,11 +131,10 @@ export function buildReadTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor: s } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
           const nodeId = String(args.nodeId)
-          const s = store.getState()
           const node = s.nodes.find((n) => n.id === nodeId)
           if (!node) {
             return { ok: false, error: { code: "node-not-found", message: `No node "${nodeId}".` } }
@@ -179,10 +176,9 @@ export function buildReadTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor: s } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const s = store.getState()
           const failing = Object.entries(s.validationByStepId).map(([nodeId, result]) => ({
             nodeId,
             label: s.nodes.find((n) => n.id === nodeId)?.data.label ?? nodeId,
@@ -211,10 +207,9 @@ export function buildReadTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor: s } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const s = store.getState()
           return {
             ok: true,
             workflowId,

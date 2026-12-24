@@ -20,7 +20,7 @@
  *  - **workflow template** — 知乎选题候选 (热点 → 打分 → 候选入库).
  *  - **agent-team template** — 知乎写作小组 (调研 → 写作 → 配图 → 终稿).
  *
- * Lifecycle: `dexie`, `tools`, `commands` and the i18n bundle are plain data
+ * Lifecycle: `dexie`, `tools`, `workflows`, `commands` and the i18n bundle are plain data
  * in plugin.json; `characterPacks` / `skills` / `mcpServerPresets` /
  * templates are authored in TypeScript and merged over it below. The manager
  * registers all of them on enable (OVERLAY_REGISTRY dispatch, Dexie and i18n
@@ -29,12 +29,11 @@
  * + save-topics node, which close over the `ctx.dexie` handle.
  *
  * `workflowTemplates` / `agentTeamTemplates` stay on the legacy manifest
- * fields ON PURPOSE: the workflow editor's plugin-capabilities section and the
- * team-template picker still read the overlay registries those fields feed,
- * while `templatePackages` / `ctx.templates.register` only feed the ADR-0100
- * template catalog. The compat path already projects both into the catalog,
- * so migrating today would hide the templates from the pickers users see. The
- * deprecation diagnostic is acknowledged and tracked as a platform follow-up.
+ * fields ON PURPOSE: the team-template picker still reads the overlay registry
+ * its field feeds, while `templatePackages` / `ctx.templates.register` only
+ * feed the ADR-0100 template catalog. The compat path already projects both
+ * into the catalog. The deprecation diagnostic is acknowledged and tracked as
+ * a platform follow-up.
  */
 
 import { definePlugin, definePluginManifest } from "@cognia/plugin-sdk"

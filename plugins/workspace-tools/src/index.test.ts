@@ -18,6 +18,7 @@ import workspaceTools, {
   manifest,
   resolveInWorkspace,
 } from "./index"
+import { SEARCH_MAX_PATTERN_LENGTH } from "./regex-guard"
 
 /**
  * An in-memory project the fake `ctx.workspace` serves. Keys are paths
@@ -196,6 +197,35 @@ describe("manifest", () => {
 })
 
 describe("registration", () => {
+  // A published workflow app may only use nodes its plugins declare.
+  it("registers exactly the workflow nodes plugin.json declares", () => {
+    const { nodes } = activate(createFakeWorkspace())
+    const catalog = [...nodes.values()].map(({ execute, ...rest }) => {
+      expect(execute).toEqual(expect.any(Function))
+      return rest
+    })
+    expect(catalog).toEqual(manifestJson.workflows.nodes)
+  })
+
+  it("declares the limits the tools enforce", () => {
+    const { nodes } = activate(createFakeWorkspace())
+    expect(nodes.get("action.readFile")).toMatchObject({
+      defaultParams: { maxBytes: READ_DEFAULT_MAX_BYTES },
+      paramsSchema: {
+        properties: {
+          maxBytes: {
+            maximum: READ_MAX_RETURN_BYTES,
+            description: expect.stringContaining(String(READ_DEFAULT_MAX_BYTES)),
+          },
+        },
+      },
+    })
+    expect(nodes.get("action.search")).toMatchObject({
+      timeoutMs: SEARCH_TOOL_TIMEOUT_MS,
+      paramsSchema: { properties: { pattern: { maxLength: SEARCH_MAX_PATTERN_LENGTH } } },
+    })
+  })
+
   it("registers three read-only path tools with real schemas", () => {
     const { tools } = activate(createFakeWorkspace())
     expect([...tools.keys()].sort()).toEqual([...WORKSPACE_TOOL_NAMES].sort())

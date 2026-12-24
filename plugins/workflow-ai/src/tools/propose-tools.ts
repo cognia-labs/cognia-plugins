@@ -168,7 +168,7 @@ export function buildProposeTools(): PluginToolRegistration[] {
       },
       execute: async (args): Promise<ProposeBatchToolResult> => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
           const summary = String(args.summary ?? "").trim()
@@ -202,10 +202,9 @@ export function buildProposeTools(): PluginToolRegistration[] {
             }
             ops.push(coerced)
           }
-          const state = store.getState()
           const validationError = validateProposalOps(ops, {
-            nodeIds: new Set(state.nodes.map((n) => n.id)),
-            edgeIds: new Set(state.edges.map((e) => e.id)),
+            nodeIds: new Set(editor.nodes.map((n) => n.id)),
+            edgeIds: new Set(editor.edges.map((e) => e.id)),
           })
           if (validationError) {
             return {
@@ -220,7 +219,7 @@ export function buildProposeTools(): PluginToolRegistration[] {
             workflowId,
             summary,
             ops,
-            baseRevision: workflowEditorRevision(state),
+            baseRevision: workflowEditorRevision(editor),
           })
           return {
             ok: true,

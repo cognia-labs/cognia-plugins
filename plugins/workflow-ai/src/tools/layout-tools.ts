@@ -85,7 +85,7 @@ export function buildLayoutTools(): PluginToolRegistration[] {
             workflowId: args.workflowId as string | undefined,
           })
           const ids = ((args.nodeIds as unknown[]) ?? []).map(String)
-          const groupId = store.getState().groupSelected(ids)
+          const groupId = store.groupSelected(ids)
           return { ok: true, workflowId, groupId }
         } catch (err) {
           return formatToolError(err)
@@ -115,7 +115,7 @@ export function buildLayoutTools(): PluginToolRegistration[] {
             workflowId: args.workflowId as string | undefined,
           })
           const ids = ((args.nodeIds as unknown[]) ?? []).map(String)
-          store.getState().setSelectedNodes(ids)
+          store.setSelectedNodes(ids)
           return { ok: true, workflowId, selected: ids.length }
         } catch (err) {
           return formatToolError(err)
@@ -152,32 +152,32 @@ export function buildLayoutTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor, store } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const state = store.getState()
           if (typeof args.nodeId === "string") {
-            const node = state.nodes.find((n) => n.id === args.nodeId)
+            const node = editor.nodes.find((n) => n.id === args.nodeId)
             if (!node) {
               return {
                 ok: false,
                 error: { code: "node-not-found", message: `No node "${args.nodeId}".` },
               }
             }
-            state.setViewport({ x: -node.position.x + 400, y: -node.position.y + 200, zoom: 1 })
+            store.setViewport({ x: -node.position.x + 400, y: -node.position.y + 200, zoom: 1 })
             // Pulse so the user sees what we focused on. 1.5s is the
             // default elsewhere in the editor (spotlight search).
-            state.pulseNode(node.id, 1500)
+            store.pulseNode(node.id, 1500)
             return { ok: true, workflowId, focused: node.id }
           }
           if (args.viewport && typeof args.viewport === "object") {
             const vp = args.viewport as { x?: number; y?: number; zoom?: number }
-            state.setViewport({
-              x: typeof vp.x === "number" ? vp.x : state.viewport.x,
-              y: typeof vp.y === "number" ? vp.y : state.viewport.y,
-              zoom: typeof vp.zoom === "number" ? vp.zoom : state.viewport.zoom,
-            })
-            return { ok: true, workflowId, viewport: state.viewport }
+            const viewport = {
+              x: typeof vp.x === "number" ? vp.x : editor.viewport.x,
+              y: typeof vp.y === "number" ? vp.y : editor.viewport.y,
+              zoom: typeof vp.zoom === "number" ? vp.zoom : editor.viewport.zoom,
+            }
+            store.setViewport(viewport)
+            return { ok: true, workflowId, viewport }
           }
           return {
             ok: false,

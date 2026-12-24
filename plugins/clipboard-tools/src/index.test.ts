@@ -125,6 +125,17 @@ describe("clipboard-tools (built-in)", () => {
     expect(nodes["action.writeText"].paramsSchema).toMatchObject({ required: ["text"] })
   })
 
+  // A published workflow app may only use nodes its plugins declare.
+  it("registers exactly the workflow nodes plugin.json declares", async () => {
+    const { ctx, nodes } = makeCtx(makeClipboard())
+    await definition.activate?.(ctx)
+    const catalog = Object.values(nodes).map(({ execute, ...rest }) => {
+      expect(execute).toEqual(expect.any(Function))
+      return rest
+    })
+    expect(catalog).toEqual(manifestJson.workflows.nodes)
+  })
+
   it("deactivate disposes every workflow node and re-activation does not double-register", async () => {
     const { ctx, disposeNode } = makeCtx(makeClipboard())
     await definition.activate?.(ctx)

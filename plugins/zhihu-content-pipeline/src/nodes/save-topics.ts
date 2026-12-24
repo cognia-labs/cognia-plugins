@@ -2,6 +2,9 @@
  * `save-topics` — a custom workflow node that persists the ranking step's
  * candidate list into the plugin's `topics` Dexie table.
  *
+ * Declared in plugin.json (`workflows.nodes[]`), which holds its label and
+ * parameters; this module adds the executor.
+ *
  * Registered via `ctx.workflow.registerNode` (the host auto-prefixes the kind
  * to `zhihu-content-pipeline.save-topics` and adds the editor palette entry —
  * NO core node-kind union edit). The executor closes over the `PluginDexieAPI`
@@ -10,11 +13,14 @@
  * the table, the run ends, and the review panel surfaces them for the 选题 gate.
  */
 
-import { defineWorkflowNode } from "@cognia/plugin-sdk"
+import { definePluginManifest, defineWorkflowNode } from "@cognia/plugin-sdk"
 import type { PluginNodeDef } from "@cognia/plugin-sdk"
 import type { PluginDexieAPI } from "@cognia/plugin-sdk"
 import type { StepExecutionContext, StepExecutionResult } from "@cognia/plugin-sdk"
+import manifestJson from "../../plugin.json"
 import { createPipelineDb, parseCandidatesStrict } from "../db/tables"
+
+const manifest = definePluginManifest(manifestJson)
 
 /** Unprefixed kind — the host prefixes the pluginId. */
 export const SAVE_TOPICS_KIND = "save-topics"
@@ -54,35 +60,7 @@ export function makeSaveTopicsNode(dexie: PluginDexieAPI): PluginNodeDef {
     return { output: { saved: rows.length, topicIds: rows.map((r) => r.id) } }
   }
 
-  return defineWorkflowNode({
-    kind: SAVE_TOPICS_KIND,
-    typeVersion: 1,
-    category: "plugin",
-    label: "Save Zhihu Topics",
-    description:
-      "Persist the ranking step's candidate topics into the pipeline's topics table for the 选题 review gate.",
-    iconName: "ListChecks",
-    keywords: ["zhihu", "topics", "candidates", "save"],
-    retryable: false,
-    paramsSchema: {
-      type: "object",
-      properties: {
-        candidates: {
-          description: "Ranking step output: JSON array of { title, url?, reason?, score? }.",
-        },
-        source: {
-          type: "string",
-          description: "Provenance label stored on each row.",
-        },
-      },
-      required: ["candidates"],
-      additionalProperties: false,
-    },
-    defaultParams: {
-      // No `.out` wrapper — `upstream[id]` is the raw executor output.
-      candidates: "{{ $node['rank'].completion }}",
-      source: "zhihu-hot",
-    },
-    execute,
-  })
+  const declared = manifest.workflows?.nodes?.find((node) => node.kind === SAVE_TOPICS_KIND)
+  if (!declared) throw new Error(`plugin.json declares no workflow node "${SAVE_TOPICS_KIND}"`)
+  return defineWorkflowNode({ ...declared, execute })
 }

@@ -16,7 +16,7 @@
  *   - Workflow nodes: `action.readText`, `action.writeText`, `action.clear`.
  *     Their labels / descriptions localize through `manifest.i18n` keys
  *     `workflow.nodes.<kind>.label|description`; the English `label` /
- *     `description` below are the editor's fallback.
+ *     `description` in the declaration are the editor's fallback.
  *
  * Replacing or emptying the user's clipboard destroys whatever they had copied,
  * so the two writers require approval. None of the tools take a filesystem
@@ -246,63 +246,29 @@ export function createClipboardTools(clipboard: ClipboardAPI): PluginToolRegistr
   ]
 }
 
-/** Workflow nodes; the host prefixes each `kind` with the plugin id. */
+// plugin.json is the manifest source of truth (declared `tools[]` and
+// `workflows.nodes[]`, `permissionJustifications`, the `i18n` bundle with the
+// node labels).
+export const manifest = definePluginManifest(manifestJson)
+
+/**
+ * The executable half of the `workflows.nodes[]` rows declared in
+ * `plugin.json`; the host prefixes each `kind` with the plugin id.
+ */
 export function createClipboardWorkflowNodes(clipboard: ClipboardAPI): PluginNodeDef[] {
-  return [
-    defineWorkflowNode({
-      kind: "action.readText",
-      typeVersion: 1,
-      category: "plugin",
-      label: "Read clipboard text",
-      description: "Read the current OS or browser clipboard text.",
-      iconName: "Clipboard",
-      keywords: ["clipboard", "pasteboard", "copy", "text", "read"],
-      paramsSchema: { type: "object", properties: {}, additionalProperties: false },
-      defaultParams: {},
-      retryable: false,
-      execute: async () => ({ output: await readClipboardStatus(clipboard) }),
+  const executors: Record<string, PluginNodeDef["execute"]> = {
+    "action.readText": async () => ({ output: await readClipboardStatus(clipboard) }),
+    "action.writeText": async ({ params }) => ({
+      output: await writeClipboardText(clipboard, params.text),
     }),
-    defineWorkflowNode({
-      kind: "action.writeText",
-      typeVersion: 1,
-      category: "plugin",
-      label: "Write clipboard text",
-      description: "Replace the OS or browser clipboard text with the given value.",
-      iconName: "ClipboardCopy",
-      keywords: ["clipboard", "pasteboard", "copy", "text", "write", "set"],
-      paramsSchema: {
-        type: "object",
-        properties: {
-          text: { type: "string", description: "Text to place on the clipboard." },
-        },
-        required: ["text"],
-        additionalProperties: false,
-      },
-      defaultParams: { text: "" },
-      retryable: false,
-      execute: async ({ params }) => ({ output: await writeClipboardText(clipboard, params.text) }),
-    }),
-    defineWorkflowNode({
-      kind: "action.clear",
-      typeVersion: 1,
-      category: "plugin",
-      label: "Clear clipboard",
-      description: "Empty the OS or browser clipboard.",
-      iconName: "ClipboardX",
-      keywords: ["clipboard", "pasteboard", "clear", "empty"],
-      paramsSchema: { type: "object", properties: {}, additionalProperties: false },
-      defaultParams: {},
-      retryable: false,
-      execute: async () => ({ output: await clearClipboard(clipboard) }),
-    }),
-  ]
+    "action.clear": async () => ({ output: await clearClipboard(clipboard) }),
+  }
+  return (manifest.workflows?.nodes ?? []).map((node) =>
+    defineWorkflowNode({ ...node, execute: executors[node.kind] })
+  )
 }
 
 let disposeWorkflowNodes: Array<() => void> = []
-
-// plugin.json is the manifest source of truth (declared `tools[]`,
-// `permissionJustifications`, the `i18n` bundle with the node labels).
-export const manifest = definePluginManifest(manifestJson)
 
 const definition = definePlugin({
   manifest,

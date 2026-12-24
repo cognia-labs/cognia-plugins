@@ -79,12 +79,10 @@ export function buildMutateTools(): PluginToolRegistration[] {
           })
           const pos = args.position as { x: number; y: number }
           const data = (args.data as Record<string, unknown> | undefined) ?? {}
-          const id = store
-            .getState()
-            .addNode(args.kind as WorkflowNodeKind, pos, markAuthoredByAi(data))
+          const id = store.addNode(args.kind as WorkflowNodeKind, pos, markAuthoredByAi(data))
           // Run validation so the inspector / corner badge updates
           // immediately — matches the post-edit UX of manual changes.
-          store.getState().revalidateNode(id)
+          store.revalidateNode(id)
           return { ok: true, workflowId, nodeId: id }
         } catch (err) {
           return formatToolError(err)
@@ -110,17 +108,17 @@ export function buildMutateTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor, store } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
           const nodeId = String(args.nodeId)
-          if (!store.getState().nodes.some((node) => node.id === nodeId)) {
+          if (!editor.nodes.some((node) => node.id === nodeId)) {
             return {
               ok: false,
               error: { code: "node-not-found", message: `Node "${nodeId}" does not exist.` },
             }
           }
-          store.getState().removeNodes([nodeId])
+          store.removeNodes([nodeId])
           return { ok: true, workflowId, removed: 1 }
         } catch (err) {
           return formatToolError(err)
@@ -153,7 +151,7 @@ export function buildMutateTools(): PluginToolRegistration[] {
           const { workflowId, store } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const id = store.getState().connect({
+          const id = store.connect({
             source: String(args.source),
             target: String(args.target),
             sourceHandle: args.sourceHandle as string | undefined,
@@ -166,7 +164,7 @@ export function buildMutateTools(): PluginToolRegistration[] {
             }
           }
           if (typeof args.label === "string" && args.label.length > 0) {
-            store.getState().updateEdgeData(id, { label: args.label })
+            store.updateEdgeData(id, { label: args.label })
           }
           return { ok: true, workflowId, edgeId: id }
         } catch (err) {
@@ -192,17 +190,17 @@ export function buildMutateTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor, store } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
           const edgeId = String(args.edgeId)
-          if (!store.getState().edges.some((edge) => edge.id === edgeId)) {
+          if (!editor.edges.some((edge) => edge.id === edgeId)) {
             return {
               ok: false,
               error: { code: "edge-not-found", message: `Edge "${edgeId}" does not exist.` },
             }
           }
-          store.getState().removeEdges([edgeId])
+          store.removeEdges([edgeId])
           return { ok: true, workflowId, removed: 1 }
         } catch (err) {
           return formatToolError(err)
@@ -233,19 +231,19 @@ export function buildMutateTools(): PluginToolRegistration[] {
       },
       execute: async (args) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor, store } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
           const nodeId = String(args.nodeId)
-          if (!store.getState().nodes.some((node) => node.id === nodeId)) {
+          if (!editor.nodes.some((node) => node.id === nodeId)) {
             return {
               ok: false,
               error: { code: "node-not-found", message: `Node "${nodeId}" does not exist.` },
             }
           }
           const patch = (args.patch as Record<string, unknown>) ?? {}
-          store.getState().updateNodeData(nodeId, markAuthoredByAi(patch))
-          const result = store.getState().revalidateNode(nodeId)
+          store.updateNodeData(nodeId, markAuthoredByAi(patch))
+          const result = store.revalidateNode(nodeId)
           return { ok: true, workflowId, hasErrors: result.hasErrors }
         } catch (err) {
           return formatToolError(err)
@@ -345,7 +343,7 @@ export function buildMutateTools(): PluginToolRegistration[] {
                 break
             }
           }
-          const applied = store.getState().applyProposalOps(proposalOps)
+          const applied = store.applyProposalOps(proposalOps)
           if (applied.firstError) {
             const failedAt = Number(applied.firstError.match(/^op (\d+):/)?.[1] ?? 0)
             return {
@@ -356,9 +354,10 @@ export function buildMutateTools(): PluginToolRegistration[] {
               failedAt,
             }
           }
+          const { validationByStepId } = store.getState()
           for (const result of results) {
             if (result.type !== "configure_node" || typeof result.nodeId !== "string") continue
-            result.hasErrors = Boolean(store.getState().validationByStepId[result.nodeId])
+            result.hasErrors = Boolean(validationByStepId[result.nodeId])
             delete result.nodeId
           }
           return { ok: true, workflowId, applied: results }

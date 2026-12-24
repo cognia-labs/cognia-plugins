@@ -17,6 +17,7 @@ import {
   type StepExecutionContext,
   type StepExecutionResult,
 } from "@cognia/plugin-sdk"
+import { declaredNode } from "./declaration"
 
 /** Unprefixed kind — the host prefixes the pluginId. */
 export const PIPELINE_STOP_KIND = "pipeline.stop"
@@ -42,27 +43,7 @@ export async function executePipelineStop(
 
 export function createPipelineStopNode() {
   return defineWorkflowNode({
-    kind: PIPELINE_STOP_KIND,
-    typeVersion: 1,
-    category: "plugin",
-    label: "Stop pipeline (fail run)",
-    description:
-      "Fail the run with a reason. Put it at the end of a path that must not continue, so the run history shows a failure instead of a success.",
-    iconName: "CircleStop",
-    keywords: ["stop", "fail", "abort", "halt", "refactor"],
-    retryable: false,
-    paramsSchema: {
-      type: "object",
-      properties: {
-        reason: {
-          type: "string",
-          description: "Why the run stopped — shown as the run's error.",
-        },
-      },
-      required: ["reason"],
-      additionalProperties: false,
-    },
-    defaultParams: { reason: "" },
+    ...declaredNode(PIPELINE_STOP_KIND),
     execute: (ctx) => executePipelineStop(ctx),
   })
 }

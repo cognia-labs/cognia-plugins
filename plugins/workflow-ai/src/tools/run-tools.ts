@@ -20,8 +20,10 @@
  */
 
 import { definePluginTool, type PluginToolRegistration } from "@cognia/plugin-sdk"
-import type { TriggerEvent } from "@cognia/plugin-sdk"
+import type { PluginContext, TriggerEvent } from "@cognia/plugin-sdk"
 import { formatToolError, getWorkflowApi, resolveStore } from "../store-bridge"
+
+type RunWorkflow = PluginContext["workflow"]["runWorkflow"]
 
 const WORKFLOW_ID_SCHEMA = {
   type: "string",
@@ -30,8 +32,7 @@ const WORKFLOW_ID_SCHEMA = {
 } as const
 
 // Live AbortControllers keyed by run id so wf_cancel_run can interrupt
-// the run started by wf_run_workflow / wf_run_from_step. The controller
-// is removed once the run resolves regardless of outcome.
+// the run started by wf_run_workflow / wf_run_from_step.
 const ACTIVE_RUNS = new Map<string, AbortController>()
 
 /**
@@ -53,6 +54,29 @@ function pickTrigger(workflowId: string, payload?: unknown): TriggerEvent {
     kind: "trigger.manual",
     payload: (payload as Record<string, unknown>) ?? {},
     originAt: Date.now(),
+  }
+}
+
+/**
+ * Run a workflow so that `wf_cancel_run` can reach it: the controller is
+ * registered under a run id chosen here, before the run starts, and dropped
+ * when the run settles. An abort of the tool call itself also stops the run.
+ */
+async function runCancellable(
+  input: Omit<Parameters<RunWorkflow>[0], "runId" | "signal">,
+  callSignal: AbortSignal | undefined
+): ReturnType<RunWorkflow> {
+  const runId = newRunId()
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (callSignal?.aborted) abort()
+  callSignal?.addEventListener("abort", abort, { once: true })
+  ACTIVE_RUNS.set(runId, controller)
+  try {
+    return await getWorkflowApi().runWorkflow({ ...input, runId, signal: controller.signal })
+  } finally {
+    ACTIVE_RUNS.delete(runId)
+    callSignal?.removeEventListener("abort", abort)
   }
 }
 
@@ -100,41 +124,20 @@ export function buildRunTools(): PluginToolRegistration[] {
       },
       execute: async (args, context) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const wf = store.getState().toWorkflow()
-          const trigger = pickTrigger(workflowId, args.payload)
-          const ac = new AbortController()
-          // Honour the host-supplied AbortSignal so an upstream cancel
-          // propagates to the orchestrator (PluginToolContext.signal).
-          context.signal?.addEventListener("abort", () => ac.abort(), { once: true })
-          // Mint the run id UP FRONT and hand it to the orchestrator
-          // (`RunWorkflowInput.runId` is an accepted override) so the
-          // controller can be registered BEFORE the await. Registering it
-          // afterwards — which is what this did — meant `ACTIVE_RUNS` was
-          // always empty by the time anyone could look, so `wf_cancel_run`
-          // could never cancel anything and always answered
-          // `wasActive: false` after prompting the user for approval.
-          const runId = newRunId()
-          ACTIVE_RUNS.set(runId, ac)
-          try {
-            const result = await getWorkflowApi().runWorkflow({
-              workflow: wf,
-              trigger,
-              signal: ac.signal,
-              runId,
-            })
-            return {
-              ok: true,
-              workflowId,
-              runId: result.runId,
-              status: result.status,
-              output: result.output,
-              error: result.error,
-            }
-          } finally {
-            ACTIVE_RUNS.delete(runId)
+          const result = await runCancellable(
+            { workflow: editor.workflow, trigger: pickTrigger(workflowId, args.payload) },
+            context.signal
+          )
+          return {
+            ok: true,
+            workflowId,
+            runId: result.runId,
+            status: result.status,
+            output: result.output,
+            error: result.error,
           }
         } catch (err) {
           return formatToolError(err)
@@ -162,25 +165,21 @@ export function buildRunTools(): PluginToolRegistration[] {
       },
       execute: async (args, context) => {
         try {
-          const { workflowId, store } = resolveStore({
+          const { workflowId, editor } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const wf = store.getState().toWorkflow()
           const stepId = String(args.stepId)
-          if (!wf.nodes.some((n) => n.id === stepId)) {
+          if (!editor.workflow.nodes.some((n) => n.id === stepId)) {
             return { ok: false, error: { code: "node-not-found", message: `No node "${stepId}".` } }
           }
-          const trigger = pickTrigger(workflowId, args.payload)
-          const ac = new AbortController()
-          context.signal?.addEventListener("abort", () => ac.abort(), { once: true })
-          const result = await getWorkflowApi().runWorkflow({
-            workflow: wf,
-            trigger,
-            startStepId: stepId,
-            signal: ac.signal,
-          })
-          ACTIVE_RUNS.set(result.runId, ac)
-          ACTIVE_RUNS.delete(result.runId)
+          const result = await runCancellable(
+            {
+              workflow: editor.workflow,
+              trigger: pickTrigger(workflowId, args.payload),
+              startStepId: stepId,
+            },
+            context.signal
+          )
           return {
             ok: true,
             workflowId,

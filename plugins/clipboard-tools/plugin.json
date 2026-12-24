@@ -73,6 +73,66 @@
       }
     }
   ],
+  "workflows": {
+    "nodes": [
+      {
+        "kind": "action.readText",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Read clipboard text",
+        "description": "Read the current OS or browser clipboard text.",
+        "iconName": "Clipboard",
+        "keywords": ["clipboard", "pasteboard", "copy", "text", "read"],
+        "paramsSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "defaultParams": {},
+        "retryable": false
+      },
+      {
+        "kind": "action.writeText",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Write clipboard text",
+        "description": "Replace the OS or browser clipboard text with the given value.",
+        "iconName": "ClipboardCopy",
+        "keywords": ["clipboard", "pasteboard", "copy", "text", "write", "set"],
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "Text to place on the clipboard."
+            }
+          },
+          "required": ["text"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "text": ""
+        },
+        "retryable": false
+      },
+      {
+        "kind": "action.clear",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Clear clipboard",
+        "description": "Empty the OS or browser clipboard.",
+        "iconName": "ClipboardX",
+        "keywords": ["clipboard", "pasteboard", "clear", "empty"],
+        "paramsSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "defaultParams": {},
+        "retryable": false
+      }
+    ]
+  },
   "activationEvents": ["startup"],
   "runtimeCompatibility": {
     "tauri": {

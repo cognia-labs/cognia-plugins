@@ -25,7 +25,8 @@ beforeEach(() => {
   // Remove the entries that are actually registered rather than wiping the
   // catalog: `removePluginCatalogEntry` is what a plugin calls on disable, and
   // the host's reset is not on the author surface.
-  for (const entry of getPluginCatalogSnapshot()) removePluginCatalogEntry(entry.kind)
+  for (const entry of getPluginCatalogSnapshot())
+    removePluginCatalogEntry(entry.kind, entry.typeVersion ?? 1)
 })
 
 describe("wf_list_node_kinds", () => {
@@ -54,6 +55,7 @@ describe("wf_list_node_kinds", () => {
 
   it("includes plugin-contributed entries", async () => {
     addPluginCatalogEntry({
+      typeVersion: 1,
       kind: "my-plugin.custom" as never,
       category: "plugin",
       label: "Custom",
@@ -113,6 +115,7 @@ describe("wf_describe_node_kind", () => {
 
   it("returns full entry for plugin-contributed kinds", async () => {
     addPluginCatalogEntry({
+      typeVersion: 1,
       kind: "my-plugin.custom" as never,
       category: "plugin",
       label: "Custom",

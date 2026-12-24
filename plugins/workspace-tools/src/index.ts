@@ -30,11 +30,7 @@ import {
   type PluginToolRegistration,
 } from "@cognia/plugin-sdk"
 import manifestJson from "../plugin.json"
-import {
-  checkSearchPattern,
-  SEARCH_MAX_PATTERN_LENGTH,
-  SEARCH_MAX_TESTED_LINE_CHARS,
-} from "./regex-guard"
+import { checkSearchPattern, SEARCH_MAX_TESTED_LINE_CHARS } from "./regex-guard"
 
 type WorkspaceAPI = PluginContext["workspace"]
 type WorkspaceHandle = Awaited<ReturnType<WorkspaceAPI["acquire"]>>
@@ -391,60 +387,19 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
 
 type WorkspaceReader = ReturnType<typeof createWorkspaceReader>
 
+// plugin.json is the manifest source of truth: it declares the workflow nodes,
+// so a published workflow app can name them. Agent tools register in
+// `activate`.
+export const manifest = definePluginManifest(manifestJson)
+
 /**
- * One JSON Schema per operation, shared by the workflow node (inspector form)
- * and the agent tool (model-facing contract), so the model always sees real
- * parameter names.
+ * The parameters of one declared node. The agent tool for the same operation
+ * uses them too, so the inspector form and the model see one contract.
  */
-export const LIST_FILES_SCHEMA = {
-  type: "object",
-  properties: {
-    path: {
-      type: "string",
-      description: "Project-relative directory path. Defaults to the project root.",
-    },
-  },
-  additionalProperties: false,
-}
-
-export const READ_FILE_SCHEMA = {
-  type: "object",
-  properties: {
-    path: {
-      type: "string",
-      description: "Project-relative file path to read.",
-    },
-    maxBytes: {
-      type: "integer",
-      minimum: 1,
-      maximum: READ_MAX_RETURN_BYTES,
-      description: `Maximum bytes of text returned. Defaults to ${READ_DEFAULT_MAX_BYTES}.`,
-    },
-  },
-  required: ["path"],
-  additionalProperties: false,
-}
-
-export const SEARCH_SCHEMA = {
-  type: "object",
-  properties: {
-    pattern: {
-      type: "string",
-      maxLength: SEARCH_MAX_PATTERN_LENGTH,
-      description:
-        "JavaScript regular expression, matched line by line. Nested quantifiers such as (a+)+ and backreferences are refused.",
-    },
-    path: {
-      type: "string",
-      description: "Project-relative folder to search. Defaults to the project root.",
-    },
-    ignoreCase: {
-      type: "boolean",
-      description: "Search case-insensitively.",
-    },
-  },
-  required: ["pattern"],
-  additionalProperties: false,
+function declaredParams(kind: string): Record<string, unknown> {
+  const node = manifest.workflows?.nodes?.find((entry) => entry.kind === kind)
+  if (!node) throw new Error(`plugin.json declares no workflow node "${kind}"`)
+  return node.paramsSchema
 }
 
 export const WORKSPACE_TOOL_NAMES = [
@@ -463,7 +418,7 @@ export function buildWorkspaceTools(reader: WorkspaceReader): PluginToolRegistra
           "List the immediate children of a folder in the open project (defaults to the project root), with file sizes. Git-ignored entries are included; credential files are withheld.",
         access: "read",
         pathParams: ["path"],
-        parametersSchema: LIST_FILES_SCHEMA,
+        parametersSchema: declaredParams("action.listFiles"),
       },
       execute: (args) => reader.listFiles(args),
     }),
@@ -474,7 +429,7 @@ export function buildWorkspaceTools(reader: WorkspaceReader): PluginToolRegistra
         description: `Read a UTF-8 text file in the open project. maxBytes caps the returned text (default ${READ_DEFAULT_MAX_BYTES}); files over ${READ_MAX_FILE_BYTES} bytes are refused.`,
         access: "read",
         pathParams: ["path"],
-        parametersSchema: READ_FILE_SCHEMA,
+        parametersSchema: declaredParams("action.readFile"),
       },
       execute: (args) => reader.readFile(args),
     }),
@@ -486,7 +441,7 @@ export function buildWorkspaceTools(reader: WorkspaceReader): PluginToolRegistra
         access: "read",
         pathParams: ["path"],
         timeoutMs: SEARCH_TOOL_TIMEOUT_MS,
-        parametersSchema: SEARCH_SCHEMA,
+        parametersSchema: declaredParams("action.search"),
       },
       execute: (args, callCtx) => reader.search(args, callCtx.signal),
     }),
@@ -494,57 +449,20 @@ export function buildWorkspaceTools(reader: WorkspaceReader): PluginToolRegistra
 }
 
 /**
- * Workflow nodes for the same three abilities. Labels here are the English
- * fallback; plugin.json localizes them under `workflow.nodes.<kind>.*`.
+ * The executable half of the `workflows.nodes[]` rows declared in plugin.json,
+ * for the same three abilities. Labels there are the English fallback;
+ * `i18n` localizes them under `workflow.nodes.<kind>.*`.
  */
 export function buildWorkspaceNodes(reader: WorkspaceReader): PluginNodeDef[] {
-  return [
-    defineWorkflowNode({
-      kind: "action.listFiles",
-      typeVersion: 1,
-      category: "plugin",
-      label: "List workspace files",
-      description: "List immediate children of a workspace directory.",
-      iconName: "FolderTree",
-      keywords: ["workspace", "files", "list", "directory", "project"],
-      desktopOnly: true,
-      paramsSchema: LIST_FILES_SCHEMA,
-      defaultParams: { path: "." },
-      execute: async (ctx) => ({ output: await reader.listFiles(ctx.params ?? {}) }),
-    }),
-    defineWorkflowNode({
-      kind: "action.readFile",
-      typeVersion: 1,
-      category: "plugin",
-      label: "Read workspace file",
-      description: "Read a UTF-8 text file from the workspace.",
-      iconName: "FileText",
-      keywords: ["workspace", "file", "read", "text", "project"],
-      desktopOnly: true,
-      paramsSchema: READ_FILE_SCHEMA,
-      defaultParams: { path: "", maxBytes: READ_DEFAULT_MAX_BYTES },
-      execute: async (ctx) => ({ output: await reader.readFile(ctx.params ?? {}) }),
-    }),
-    defineWorkflowNode({
-      kind: "action.search",
-      typeVersion: 1,
-      category: "plugin",
-      label: "Search workspace",
-      description: "Search workspace files for a regular-expression pattern.",
-      iconName: "Search",
-      keywords: ["workspace", "search", "grep", "regex", "project"],
-      desktopOnly: true,
-      timeoutMs: SEARCH_TOOL_TIMEOUT_MS,
-      paramsSchema: SEARCH_SCHEMA,
-      defaultParams: { pattern: "", path: ".", ignoreCase: false },
-      execute: async (ctx) => ({ output: await reader.search(ctx.params ?? {}, ctx.signal) }),
-    }),
-  ]
+  const executors: Record<string, PluginNodeDef["execute"]> = {
+    "action.listFiles": async (ctx) => ({ output: await reader.listFiles(ctx.params ?? {}) }),
+    "action.readFile": async (ctx) => ({ output: await reader.readFile(ctx.params ?? {}) }),
+    "action.search": async (ctx) => ({ output: await reader.search(ctx.params ?? {}, ctx.signal) }),
+  }
+  return (manifest.workflows?.nodes ?? []).map((node) =>
+    defineWorkflowNode({ ...node, execute: executors[node.kind] })
+  )
 }
-
-// plugin.json is the manifest source of truth; tools and workflow nodes
-// register imperatively in `activate`.
-export const manifest = definePluginManifest(manifestJson)
 
 export default definePlugin({
   manifest,

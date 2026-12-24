@@ -1,3 +1,4 @@
+import manifestJson from "../../plugin.json"
 import { makeSaveTopicsNode, SAVE_TOPICS_KIND } from "./save-topics"
 import type { PluginDexieAPI } from "@cognia/plugin-sdk"
 import type { StepExecutionContext } from "@cognia/plugin-sdk"
@@ -25,6 +26,12 @@ describe("save-topics node", () => {
     expect(node.retryable).toBe(false)
     expect((node.paramsSchema as { required: string[] }).required).toContain("candidates")
     expect(node.defaultParams?.candidates).toBe("{{ $node['rank'].completion }}")
+  })
+
+  it("takes its catalog half from plugin.json, so a published app can name it", () => {
+    const { execute, ...catalog } = makeSaveTopicsNode(fakeDexie().dexie)
+    expect([catalog]).toEqual(manifestJson.workflows.nodes)
+    expect(execute).toEqual(expect.any(Function))
   })
 
   it("parses candidates and persists them, returning ids", async () => {

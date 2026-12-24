@@ -210,7 +210,7 @@ describe("mutate tools", () => {
     }
     const edge = store.getState().edges.find((e) => e.id === result.edgeId)
     expect(edge).toBeDefined()
-    expect((edge?.data as Record<string, unknown> | undefined)?.label).toBe("then")
+    expect(edge?.label).toBe("then")
   })
 
   it("wf_disconnect_edge removes by id", async () => {
@@ -250,6 +250,35 @@ describe("mutate tools", () => {
     )) as { ok: true; applied: Array<{ type: string; nodeId?: string }> }
     expect(result.applied.length).toBe(2)
     expect(store.getState().nodes.length).toBe(2)
+  })
+
+  it("reads the graph twice for a batch, however many nodes it configures", async () => {
+    const store = createEditorStore(workflow("wf_a"))
+    const ids = Array.from({ length: 12 }, (_, i) =>
+      store.getState().addNode("ai.prompt", { x: i * 200, y: 0 })
+    )
+    registerEditorStore("wf_a", store)
+    const api = createWorkflowAuthorAPI()
+    const resolveEditor = jest.spyOn(api, "resolveEditor")
+    configureWorkflowApi(api as never)
+
+    const result = (await findTool(buildMutateTools(), "wf_batch_apply").execute(
+      {
+        ops: ids.map((nodeId, i) => ({
+          type: "configure_node",
+          nodeId,
+          patch: { params: { userPrompt: i === 0 ? "" : "Hello" } },
+        })),
+      },
+      EMPTY_CTX
+    )) as { ok: true; applied: Array<{ type: string; hasErrors: boolean }> }
+
+    expect(result.applied).toHaveLength(ids.length)
+    expect(result.applied.map((entry) => entry.hasErrors)).toEqual(
+      ids.map((id) => Boolean(store.getState().validationByStepId[id]))
+    )
+    // Once to resolve the editor, once for the validation after the write.
+    expect(resolveEditor).toHaveBeenCalledTimes(2)
   })
 
   it("wf_batch_apply stops on the first failure and reports failedAt", async () => {
@@ -377,6 +406,19 @@ describe("layout tools", () => {
     const result = (await tool.execute({ nodeId: id }, EMPTY_CTX)) as { ok: true; focused: string }
     expect(result.focused).toBe(id)
     expect(store.getState().spotlightedNodeId).toBe(id)
+  })
+
+  it("wf_focus_viewport answers with the viewport it moved to", async () => {
+    const store = createEditorStore(workflow("wf_a"))
+    registerEditorStore("wf_a", store)
+    const { y } = store.getState().viewport
+    const tool = findTool(buildLayoutTools(), "wf_focus_viewport")
+    expect(await tool.execute({ viewport: { x: 120, zoom: 0.5 } }, EMPTY_CTX)).toEqual({
+      ok: true,
+      workflowId: "wf_a",
+      viewport: { x: 120, y, zoom: 0.5 },
+    })
+    expect(store.getState().viewport).toEqual({ x: 120, y, zoom: 0.5 })
   })
 
   it("wf_focus_viewport reports node-not-found gracefully", async () => {

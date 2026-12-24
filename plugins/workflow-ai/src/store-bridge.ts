@@ -43,7 +43,14 @@ export function getWorkflowApi(): WorkflowApi {
 
 type EditorSnapshot = PluginWorkflowEditorSnapshot
 
-interface EditorStateFacade extends EditorSnapshot {
+/**
+ * One open editor. Every read copies the whole graph across the plugin
+ * boundary, so tools work from the snapshot `resolveStore` returned and call
+ * `getState()` only to see the effect of their own write. The write methods do
+ * not read the graph.
+ */
+interface EditorStoreFacade {
+  getState(): EditorSnapshot
   addNode(
     kind: WorkflowNodeKind,
     position: { x: number; y: number },
@@ -65,16 +72,10 @@ interface EditorStateFacade extends EditorSnapshot {
   applyProposalOps(
     ops: ReadonlyArray<ProposalOp>
   ): Extract<PluginWorkflowEditorMutationResult, { kind: "apply-proposal" }>
-  setNodes(nodes: EditorSnapshot["nodes"]): void
   groupSelected(ids: string[]): string | null
   setSelectedNodes(ids: string[]): void
   setViewport(viewport: EditorSnapshot["viewport"]): void
   pulseNode(id: string, durationMs: number): void
-  toWorkflow(): EditorSnapshot["workflow"]
-}
-
-interface EditorStoreFacade {
-  getState(): EditorStateFacade
 }
 
 function mutation<TKind extends PluginWorkflowEditorMutationResult["kind"]>(
@@ -87,56 +88,46 @@ function mutation<TKind extends PluginWorkflowEditorMutationResult["kind"]>(
   return result as Extract<PluginWorkflowEditorMutationResult, { kind: TKind }>
 }
 
-function editorStore(editor: EditorSnapshot): EditorStoreFacade {
-  const workflowId = editor.workflowId
+function editorStore(workflowId: string): EditorStoreFacade {
   return {
     getState: () => {
       const resolved = getWorkflowApi().resolveEditor(workflowId)
       if (!resolved.ok) throw new EditorNotOpenError({ kind: "not-open", requestedId: workflowId })
-      const snapshot = resolved.editor
-      return {
-        ...snapshot,
-        addNode: (kind, position, overrides) =>
-          mutation(
-            workflowId,
-            { kind: "add-node", nodeKind: kind, position, overrides },
-            "add-node"
-          ).nodeId,
-        removeNodes: (ids) => {
-          mutation(workflowId, { kind: "remove-nodes", ids }, "remove-nodes")
-        },
-        removeEdges: (ids) => {
-          mutation(workflowId, { kind: "remove-edges", ids }, "remove-edges")
-        },
-        connect: (input) => mutation(workflowId, { kind: "connect", ...input }, "connect").edgeId,
-        updateEdgeData: (id, patch) =>
-          mutation(workflowId, { kind: "update-edge", id, patch }, "update-edge").updated,
-        updateNodeData: (id, patch) => {
-          mutation(workflowId, { kind: "update-node", id, patch }, "update-node")
-        },
-        revalidateNode: (id) =>
-          mutation(workflowId, { kind: "revalidate-node", id }, "revalidate-node").validation,
-        applyProposalOps: (ops) =>
-          mutation(workflowId, { kind: "apply-proposal", ops }, "apply-proposal"),
-        setNodes: (nodes) => {
-          mutation(workflowId, { kind: "set-nodes", nodes }, "set-nodes")
-        },
-        groupSelected: (ids) =>
-          mutation(workflowId, { kind: "group-nodes", ids }, "group-nodes").groupId,
-        setSelectedNodes: (ids) => {
-          mutation(workflowId, { kind: "select-nodes", ids }, "select-nodes")
-        },
-        setViewport: (viewport) => {
-          mutation(workflowId, { kind: "set-viewport", viewport }, "set-viewport")
-        },
-        pulseNode: (id, durationMs) => {
-          mutation(workflowId, { kind: "pulse-node", id, durationMs }, "pulse-node")
-        },
-        toWorkflow: () => snapshot.workflow,
-      }
+      return resolved.editor
+    },
+    addNode: (kind, position, overrides) =>
+      mutation(workflowId, { kind: "add-node", nodeKind: kind, position, overrides }, "add-node")
+        .nodeId,
+    removeNodes: (ids) => {
+      mutation(workflowId, { kind: "remove-nodes", ids }, "remove-nodes")
+    },
+    removeEdges: (ids) => {
+      mutation(workflowId, { kind: "remove-edges", ids }, "remove-edges")
+    },
+    connect: (input) => mutation(workflowId, { kind: "connect", ...input }, "connect").edgeId,
+    updateEdgeData: (id, patch) =>
+      mutation(workflowId, { kind: "update-edge", id, patch }, "update-edge").updated,
+    updateNodeData: (id, patch) => {
+      mutation(workflowId, { kind: "update-node", id, patch }, "update-node")
+    },
+    revalidateNode: (id) =>
+      mutation(workflowId, { kind: "revalidate-node", id }, "revalidate-node").validation,
+    applyProposalOps: (ops) =>
+      mutation(workflowId, { kind: "apply-proposal", ops }, "apply-proposal"),
+    groupSelected: (ids) =>
+      mutation(workflowId, { kind: "group-nodes", ids }, "group-nodes").groupId,
+    setSelectedNodes: (ids) => {
+      mutation(workflowId, { kind: "select-nodes", ids }, "select-nodes")
+    },
+    setViewport: (viewport) => {
+      mutation(workflowId, { kind: "set-viewport", viewport }, "set-viewport")
+    },
+    pulseNode: (id, durationMs) => {
+      mutation(workflowId, { kind: "pulse-node", id, durationMs }, "pulse-node")
     },
   }
 }
+
 export type StoreResolutionFailure =
   { kind: "not-open"; requestedId?: string } | { kind: "ambiguous"; openIds: string[] }
 
@@ -168,11 +159,14 @@ export interface ResolveStoreInput {
  */
 export function resolveStore(input: ResolveStoreInput): {
   workflowId: string
+  /** The graph as it was when the call resolved it. */
+  editor: EditorSnapshot
   store: EditorStoreFacade
 } {
   const resolved = getWorkflowApi().resolveEditor(input.workflowId)
   if (resolved.ok) {
-    return { workflowId: resolved.editor.workflowId, store: editorStore(resolved.editor) }
+    const { workflowId } = resolved.editor
+    return { workflowId, editor: resolved.editor, store: editorStore(workflowId) }
   }
   if (resolved.reason === "ambiguous") {
     throw new EditorNotOpenError({ kind: "ambiguous", openIds: resolved.openIds })

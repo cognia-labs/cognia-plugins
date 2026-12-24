@@ -23,6 +23,82 @@
     "cognia": ">=0.1.0"
   },
   "permissions": ["agent:control"],
+  "workflows": {
+    "nodes": [
+      {
+        "kind": "agent.turn",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Refactor Agent Turn",
+        "description": "Run a role persona as a synchronous, tool-enabled Claude turn scoped to the target repo. This is the node that actually edits code.",
+        "iconName": "Bot",
+        "keywords": ["refactor", "agent", "claude", "code", "edit", "go"],
+        "desktopOnly": true,
+        "retryable": false,
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "type": "string",
+              "enum": ["analyst", "architect", "refactorer", "tester", "reviewer", "doc-writer"],
+              "description": "Role persona to run (ignored when characterId is set)."
+            },
+            "characterId": {
+              "type": "string",
+              "description": "Explicit character id; overrides role."
+            },
+            "prompt": {
+              "type": "string",
+              "description": "The instruction for this turn."
+            },
+            "cwd": {
+              "type": "string",
+              "description": "Absolute path to the target repo (becomes the agent's working directory)."
+            },
+            "sessionId": {
+              "type": "string",
+              "description": "Continue a session returned by this plugin for the same character; otherwise reuse/create one for this role and cwd."
+            },
+            "timeoutSec": {
+              "type": "number",
+              "description": "Turn timeout in seconds (default 600)."
+            }
+          },
+          "required": ["prompt", "cwd"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "role": "refactorer",
+          "prompt": "",
+          "cwd": "{{ $vars.repoPath }}"
+        }
+      },
+      {
+        "kind": "pipeline.stop",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Stop pipeline (fail run)",
+        "description": "Fail the run with a reason. Put it at the end of a path that must not continue, so the run history shows a failure instead of a success.",
+        "iconName": "CircleStop",
+        "keywords": ["stop", "fail", "abort", "halt", "refactor"],
+        "retryable": false,
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "description": "Why the run stopped — shown as the run's error."
+            }
+          },
+          "required": ["reason"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "reason": ""
+        }
+      }
+    ]
+  },
   "activationEvents": ["startup"],
   "runtimeCompatibility": {
     "browser": {
