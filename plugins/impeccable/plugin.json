@@ -2,7 +2,7 @@
   "id": "cognia-impeccable",
   "name": "Impeccable",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Impeccable 4.0.4 design guidance and anti-pattern detection for frontend critique, audit, refinement, and design direction. The Cognia adapter excludes live-browser automation and hooks.",
   "descriptionKey": "manifest.description",
@@ -120,15 +120,19 @@
   "runtimeCompatibility": {
     "browser": {
       "availability": "blocked",
-      "reason": "Reads files from the plugin directory through the desktop filesystem bridge."
+      "reason": "Reads files from the plugin's directory, which is on the Host."
     },
     "tauri": {
       "availability": "supported",
       "entrypoint": "dist/index.js"
     },
+    "headless": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
     "mobile": {
       "availability": "blocked",
-      "reason": "Reads files from the plugin directory through the desktop filesystem bridge."
+      "reason": "Reads files from the plugin's directory, which is on the Host."
     }
   },
   "skills": [

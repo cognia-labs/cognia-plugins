@@ -17,11 +17,11 @@ This plugin is **not bundled** with the app — build it and install it into the
 cargo install --locked --path crates/cognia-cli
 
 # Compile src/index.ts to dist/index.js (the manifest's `main`) and pack
-# plugins/cognia-rfc-toolkit/target/cognia/cognia-rfc-toolkit-0.1.0.zip
+# plugins/cognia-rfc-toolkit/target/cognia/cognia-rfc-toolkit-0.1.1.zip
 cognia plugin build --path plugins/cognia-rfc-toolkit
 
 # Install into the running desktop app over the CLI bridge…
-cognia plugin install plugins/cognia-rfc-toolkit/target/cognia/cognia-rfc-toolkit-0.1.0.zip
+cognia plugin install plugins/cognia-rfc-toolkit/target/cognia/cognia-rfc-toolkit-0.1.1.zip
 ```
 
 …or open the desktop app's **Plugins** panel, choose the local `.zip` install action, and pick that ZIP. `dist/` and `target/` are build output and are not checked in.
@@ -35,4 +35,4 @@ Then enable **RFC Toolkit** on the Plugins page and turn a skill on for a conver
 
 ## Platform support
 
-`local-bundle` skills are read through the desktop filesystem bridge, so the plugin is desktop (`tauri`) only; it is marked `blocked` for browser and mobile runtimes.
+`local-bundle` skills are read from the plugin's own directory, so the plugin runs where that directory is: the desktop app (`tauri`) or a server Host (`headless`). It is marked `blocked` for browser and mobile runtimes, which can install it on the Host they are paired with but do not run it themselves.

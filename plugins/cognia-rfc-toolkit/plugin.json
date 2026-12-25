@@ -2,7 +2,7 @@
   "id": "cognia-rfc-toolkit",
   "name": "RFC Toolkit",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Structured technical-design (RFC) skills: task-type-aware planning guides and output templates, a self-critique checklist, and a syntax-safe Mermaid diagram generator. Ported from the aiden-plugins arch bundle with vendor-specific tooling removed. Desktop only; install it with the Cognia CLI (see README).",
   "descriptionKey": "manifest.description",
@@ -20,15 +20,19 @@
   "runtimeCompatibility": {
     "browser": {
       "availability": "blocked",
-      "reason": "Skill bundles are read from the plugin directory through the desktop filesystem bridge."
+      "reason": "Skill bundles are read from the plugin's directory, which is on the Host."
     },
     "tauri": {
       "availability": "supported",
       "entrypoint": "dist/index.js"
     },
+    "headless": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
     "mobile": {
       "availability": "blocked",
-      "reason": "Skill bundles are read from the plugin directory through the desktop filesystem bridge."
+      "reason": "Skill bundles are read from the plugin's directory, which is on the Host."
     }
   },
   "skills": [
