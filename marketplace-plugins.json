@@ -16,6 +16,7 @@
   ],
   "unlisted": {
     "cognia-character-seeds": "Author reference for the character-pack capability; its packs are demos.",
+    "cognia-mobile-dev": "Not yet accepted on a real simulator or emulator; REAL_TEST_MATRIX.md lists what is untested.",
     "example-auth-provider": "Author reference.",
     "example-backup-destination": "Author reference.",
     "example-docs-provider": "Author reference.",

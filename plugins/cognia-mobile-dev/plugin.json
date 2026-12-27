@@ -1,0 +1,2780 @@
+{
+  "id": "cognia-mobile-dev",
+  "name": "Mobile Dev",
+  "nameKey": "manifest.name",
+  "version": "0.6.0",
+  "description": "Local mobile development orchestrated by Cognia native Workflow, exact device/worktree binding, native builds and QA",
+  "descriptionKey": "manifest.description",
+  "type": "frontend",
+  "main": "src/index.tsx",
+  "author": "Cognia",
+  "license": "MIT",
+  "minAppVersion": "0.1.0",
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "capabilities": [
+    "tools",
+    "context-panel",
+    "workflow",
+    "workflow-template",
+    "configuration",
+    "commands"
+  ],
+  "permissions": [
+    "extension:ui",
+    "agent:control",
+    "session:read",
+    "shell:execute",
+    "network:fetch",
+    "process:spawn",
+    "filesystem:read",
+    "canvas:run",
+    "workflow:read",
+    "extension:workflow",
+    "filesystem:write",
+    "artifact:write"
+  ],
+  "shellCommands": [
+    "xcrun",
+    "adb",
+    "serve-sim",
+    "gradlew",
+    "xcodebuild",
+    "realpath",
+    "stat",
+    "apkanalyzer",
+    "PlistBuddy",
+    "mktemp",
+    "base64",
+    "unlink",
+    "serve-avd",
+    "lsof",
+    "emulator",
+    "expo",
+    "react-native",
+    "find",
+    "bundletool",
+    "plutil",
+    "pod",
+    "flutter",
+    "which",
+    "test"
+  ],
+  "networkAccess": {
+    "allowedDomains": ["127.0.0.1"],
+    "rules": [
+      {
+        "domain": "127.0.0.1",
+        "protocols": ["http"],
+        "ports": [3200, 3201],
+        "methods": ["GET"],
+        "paths": [
+          "/helper/*/health",
+          "/helper/*/ax",
+          "/helper/*/foreground",
+          "/helper/*/screenshot.png",
+          "/helper/*/ax/snapshot",
+          "/helper/*/config"
+        ]
+      },
+      {
+        "domain": "127.0.0.1",
+        "protocols": ["http"],
+        "ports": [3200, 3201],
+        "methods": ["POST"],
+        "paths": ["/helper/*/action", "/helper/*/ax/act"]
+      },
+      {
+        "domain": "127.0.0.1",
+        "protocols": ["http"],
+        "ports": [8081, 8082, 8083, 8084],
+        "methods": ["GET"],
+        "paths": ["/status", "/_expo/open"]
+      }
+    ],
+    "reasoning": "Only communicate with the selected local virtual device server."
+  },
+  "activationEvents": ["startup"],
+  "runtimeCompatibility": {
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "src/index.tsx"
+    },
+    "browser": {
+      "availability": "blocked",
+      "reason": "Requires local desktop SDK and preview server."
+    },
+    "mobile": {
+      "availability": "blocked",
+      "reason": "No remote Host route in this version."
+    },
+    "headless": {
+      "availability": "blocked",
+      "reason": "Requires a user-bound desktop chat."
+    }
+  },
+  "contextPanels": [
+    {
+      "id": "mobile-dev",
+      "label": "Mobile devices",
+      "labelKey": "panel.title",
+      "entry": "src/index.tsx",
+      "export": "MobilePanel",
+      "resourceKinds": ["session"],
+      "activity": "preview-run",
+      "icon": "Smartphone",
+      "order": 90
+    }
+  ],
+  "tools": [
+    {
+      "name": "mobile_status",
+      "description": "Return the local virtual device explicitly bound to this chat.",
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_observe",
+      "description": "Read the selected simulator accessibility tree. Re-observe after each action.",
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_tap",
+      "description": "Dispatch one normalized coordinate tap. Dispatch is not proof of completion.",
+      "category": "automation",
+      "requiresApproval": true,
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": ["x", "y"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_type",
+      "description": "Type printable ASCII in the simulator; never press Enter.",
+      "category": "automation",
+      "requiresApproval": true,
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_navigation",
+      "description": "Press Home or, on Android, Back.",
+      "category": "automation",
+      "requiresApproval": true,
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "button": {
+            "type": "string",
+            "enum": ["home", "back"]
+          }
+        },
+        "required": ["button"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_build_log",
+      "description": "Read a page of build output for this chat. May contain details from trusted project scripts.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_app_logs",
+      "description": "Read recent logs from the local app launched in this chat.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_screenshot",
+      "description": "Capture the bound device's screen as an image. It may contain private information.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_build_run",
+      "description": "Start a session-owned build of the user-confirmed checkout, install and launch its app on the selected local simulator. Runs trusted project scripts and may fetch dependencies. The job continues independently of this call. Poll mobile_status or cancel with mobile_build_cancel. Copy the pinned values from mobile_status; cannot select another project or device.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "bindingId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "worktree": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1
+          },
+          "appId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["bindingId", "worktree", "device", "appId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_build_cancel",
+      "description": "Cancel only the specified running job in this chat. Cannot undo a device command already dispatched.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_find",
+      "description": "Observe exact, case-sensitive label or accessibility ID in the current bound virtual device. Android resource ID should be fully qualified. Returns all matches; never selects an arbitrary duplicate.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["label", "id"]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["kind", "value"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_tap_match",
+      "description": "Find the exact visible label or ID again, require a unique match, and dispatch one tap. iOS uses live accessibility refs; Android uses the fresh normalized center, not an atomic semantic action. Re-observe and verify the intended effect.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["label", "id"]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["kind", "value"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_wait",
+      "description": "Wait for a verified accessibility observation where the exact label or ID is present, absent, or unique. Returns satisfied:false on timeout. Observation failure is an error, never evidence of absence.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["label", "id"]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          },
+          "condition": {
+            "type": "string",
+            "enum": ["present", "absent", "unique"]
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 45000
+          }
+        },
+        "required": ["kind", "value", "condition"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_swipe",
+      "description": "Dispatch one swipe from normalized start to end coordinates on the selected virtual device, no retries. Observe afterwards.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "x1": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y1": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "x2": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "y2": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": ["x1", "y1", "x2", "y2"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_dev_logs",
+      "description": "Read the session-owned Expo/React Native Metro logs by offset; logs may contain project details.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_toolchain",
+      "description": "Read-only platform and selected-feature prerequisite checks with official installation guidance. Optional verifySdk checks simctl or adb version, never installs, starts devices or runs project code; project and runtime readiness remain unverified.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": ["ios", "android"]
+          },
+          "feature": {
+            "type": "string",
+            "enum": ["device", "preview", "native", "javascript", "flutter"]
+          },
+          "verifySdk": {
+            "type": "boolean",
+            "description": "Explicitly check simctl or adb version (no boot or install)"
+          }
+        },
+        "required": ["platform"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_discover_targets",
+      "description": "Discover scheme or Gradle task candidates in this chat's already confirmed native project. Gradle configuration may execute trusted project code.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_dependency_evidence",
+      "description": "Read CocoaPods/SPM or Gradle evidence for the confirmed native project.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_prepare",
+      "description": "Start a session-owned dependency preparation command supported by the confirmed project's evidence. May change dependency files and access package servers.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "bindingId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["spm", "pods", "pods-locked", "gradle"]
+          }
+        },
+        "required": ["bindingId", "kind"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_preparation_log",
+      "description": "Read paginated native dependency preparation output.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_preparation_cancel",
+      "description": "Cancel only the named current dependency preparation; already applied changes are not undone.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_js_dependency_advice",
+      "description": "Read selected package manager/lockfile evidence and prescribed install guidance; no dependency installation.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_expo_connect",
+      "description": "Open this chat's exact ready Expo Metro project link on its bound simulator. Select Expo Go or custom dev client; custom requires exact project app ID. Foreground verification is not proof of JS project load.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 180000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "worktree": {
+            "type": "string",
+            "minLength": 1
+          },
+          "client": {
+            "type": "string",
+            "enum": ["expo", "custom"]
+          },
+          "appId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId", "worktree", "client"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_flutter_start",
+      "description": "Start explicit Flutter pub get or machine-mode run for the user-confirmed application package and bound simulator. No implicit pub get in run mode.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "bindingId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "worktree": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["prepare", "run"]
+          }
+        },
+        "required": ["bindingId", "worktree", "device", "mode"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_flutter_restart",
+      "description": "Send a single Flutter daemon hot reload (fullRestart=false) or hot restart (true) to the exact current appId. Requires correlated daemon acknowledgement.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fullRestart": {
+            "type": "boolean"
+          }
+        },
+        "required": ["runId", "fullRestart"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_flutter_stop",
+      "description": "Stop only the current session-owned Flutter run/preparation and report whether daemon confirmed app.stop.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_flutter_logs",
+      "description": "Read paginated Flutter output; daemon debug-service URLs are not exposed.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_environment_capabilities",
+      "description": "List supported typed simulation operations for this bound virtual device.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_environment_apply",
+      "description": "Apply one supported emulator environment operation, not an arbitrary command. Snapshot save captures private guest state and uses a unique tag; no delete/restore.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 240000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "orientation",
+                  "location",
+                  "clear-location",
+                  "battery",
+                  "reset-battery",
+                  "network",
+                  "save-snapshot"
+                ]
+              },
+              "orientation": {
+                "type": "string",
+                "enum": ["portrait", "portrait_upside_down", "landscape_left", "landscape_right"]
+              },
+              "latitude": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "longitude": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "level": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "plugged": {
+                "type": "string",
+                "enum": ["ac", "usb", "wireless", "none"]
+              },
+              "speed": {
+                "type": "string",
+                "enum": ["gsm", "edge", "lte", "full"]
+              },
+              "delay": {
+                "type": "string",
+                "enum": ["gprs", "edge", "umts", "none"]
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 18
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["operation"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_environment_snapshots",
+      "description": "Read the exact Android emulator snapshot list; an unverified empty list is not evidence of no snapshots.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 70000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_list",
+      "description": "List this chat's saved scenario recipes and versions.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_save",
+      "description": "Save one structured scenario in the current chat only. Steps may assert/wait on exact accessible elements, tap one fresh match or capture a screenshot; no arbitrary commands.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "scenario": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["assert", "wait", "tap", "screenshot"]
+                    },
+                    "selector": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["label", "id"]
+                        },
+                        "value": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["kind", "value"],
+                      "additionalProperties": false
+                    },
+                    "condition": {
+                      "type": "string",
+                      "enum": ["present", "absent", "unique"]
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "minimum": 1000,
+                      "maximum": 45000
+                    }
+                  },
+                  "required": ["kind"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["id", "name", "steps"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["scenario"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_delete",
+      "description": "Delete only the specified scenario recipe from this chat.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "scenarioId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["scenarioId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_run",
+      "description": "Run exact saved scenario revision on current user-bound virtual device. Scenario taps may alter the app; no automatic replay on uncertain dispatch.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 600000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "scenarioId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": ["scenarioId", "revision"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_cancel",
+      "description": "Cancel current scenario before next step. Previously dispatched changes may remain.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_reports",
+      "description": "Read scenario run receipts for this chat; screenshot bytes are retrieved separately.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_retry",
+      "description": "Retry only failed read-only assertion and remaining read-only steps in the same binding; never replays taps.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 600000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_compare",
+      "description": "Compare independently collected reports from different exact devices in the same chat; does not run a scenario.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "firstRunId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "secondRunId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["firstRunId", "secondRunId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_image",
+      "description": "Retrieve one exact scenario step screenshot from this chat, subject to approval.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "stepIndex": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": ["runId", "stepIndex"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_forget",
+      "description": "Forget one report and its retained screenshots from this chat.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_expo_verify_screen",
+      "description": "Independently read expected Expo client foreground and one exact project-specific screen marker on the current bound device/server. This is screen evidence, not instrumented bundle identity.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["label", "id"]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId", "kind", "value"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_relaunch",
+      "description": "Explicitly restart the process of the app previously built and launched by this exact chat run; no rebuild, no app data reset, not JS hot reload.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_preview_editor",
+      "description": "Review one exact open native editor graph for the bound chat; preview sends no action.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "workflowId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["workflowId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_run_reviewed",
+      "description": "Run the reviewed immutable mobile editor graph using Cognia native Workflow. No pinned/dynamic/retried writes.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 600000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "reviewId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["reviewId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_build_smoke",
+      "description": "Schedule Build → Observe → Screenshot as separate native Cognia workflow nodes for the exact confirmed target.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 600000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "bindingId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "worktree": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device": {
+            "type": "string",
+            "minLength": 1
+          },
+          "appId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["bindingId", "worktree", "device", "appId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_status",
+      "description": "Read this chat's current or most recent native Workflow receipts.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_cancel",
+      "description": "Cancel the exact active native run; past dispatches are not undone.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_image",
+      "description": "Read one exact native Workflow screenshot from this chat.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "stepId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId", "stepId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_native_workflow_observation",
+      "description": "Read one exact native Workflow observation from this chat.",
+      "requiresApproval": true,
+      "category": "workflow",
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "stepId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["runId", "stepId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_cleanup",
+      "description": "Release exact chat's owned resources in dependency order; active work must already settle. External resources and pre-existing reverse mappings untouched.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "stopOwnedAvd": {
+            "type": "boolean"
+          },
+          "avdRunId": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_js_prepare_plan",
+      "description": "Inspect exact confirmed JS package, lockfile, package manager and selected platform; return immutable review plan, no mutation.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["expo-prebuild", "locked-install"]
+          }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_js_prepare_start",
+      "description": "Execute specifically reviewed immutable plan for a bound standalone checkout; no clean or implicit global install.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "planId": {
+            "type": "string"
+          }
+        },
+        "required": ["planId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_js_prepare_status",
+      "description": "Read exact session's JS preparation state and process exit/logs.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_js_prepare_cancel",
+      "description": "Cancel exact active JS preparation process; partial files may remain.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_snapshot_mutate",
+      "description": "Restore or delete exact snapshot saved and verified by current Android binding; restore invalidates binding even on unknown delivery.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 240000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": ["load", "delete"]
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": ["device", "operation", "tag"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_archive_save",
+      "description": "Save exact completed chat QA report and verified screenshot evidence locally.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_archive_list",
+      "description": "List locally archived QA reports belonging to this chat.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_archive_image",
+      "description": "Retrieve exact stored screenshot for this chat's selected archived run/step.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "stepIndex": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": ["runId", "stepIndex"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_archive_export",
+      "description": "Create same-chat native JSON artifact from archived QA; include images only on explicit request.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "includeImages": {
+            "type": "boolean"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_qa_archive_forget",
+      "description": "Delete verified exact local report archive, not previously exported artifacts.",
+      "requiresApproval": true,
+      "category": "automation",
+      "timeoutMs": 120000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_device_inventory",
+      "description": "Read installed iOS Simulator runtime inventory or configured Android AVD names; no device boot or installation.",
+      "category": "automation",
+      "requiresApproval": true,
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": ["ios", "android"]
+          }
+        },
+        "required": ["platform"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mobile_android_key",
+      "description": "Send one allowlisted test navigation/editing key to exact bound Android emulator; no raw shell, app result unverified.",
+      "category": "automation",
+      "requiresApproval": true,
+      "timeoutMs": 60000,
+      "parametersSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "enum": ["enter", "backspace", "tab", "escape", "up", "down", "left", "right", "center"]
+          }
+        },
+        "required": ["device", "key"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "i18n": {
+    "locales": {
+      "en": {
+        "manifest.name": "Mobile Dev",
+        "manifest.description": "Local mobile development orchestrated by Cognia native Workflow, exact device/worktree binding, native builds and QA",
+        "panel.title": "Mobile devices",
+        "platform": "Platform",
+        "device": "Device",
+        "port": "Preview port",
+        "refresh": "Refresh running devices",
+        "choose": "Select a device",
+        "bind": "Bind this chat",
+        "release": "Release device",
+        "preview": "Open live preview",
+        "observe": "Read UI tree",
+        "intro": "Bind a running local virtual device. No server is required to build or install. Live interaction uses a separate local preview.",
+        "notice": "Preview may list multiple devices: select the bound device. Release before handing it to another chat or external client.",
+        "busy": "Working…",
+        "empty": "No running virtual device found.",
+        "opened": "Preview requested. Verify the displayed device.",
+        "tree": "Latest accessibility tree",
+        "ios": "iOS Simulator",
+        "android": "Android Emulator",
+        "listCold": "Show shutdown iOS simulators",
+        "boot": "Boot",
+        "bootSent": "Boot requested. Refresh the running device list when ready.",
+        "screenshot": "Capture device screen",
+        "startServer": "Start 10-minute Android preview",
+        "stopServer": "Stop my preview process",
+        "previewChanged": "Preview process updated.",
+        "buildTitle": "Build & run",
+        "root": "Opened worktree (absolute path)",
+        "dir": "Native project directory relative to worktree",
+        "module": "Gradle module (standard Debug APK)",
+        "target": "Xcode project or workspace relative to native directory",
+        "scheme": "Xcode scheme",
+        "appId": "Exact application / bundle ID",
+        "pin": "Confirm this project and device",
+        "trust": "Building runs this checkout’s scripts, may download dependencies, and replaces the selected app on this simulator. Only run trusted code.",
+        "runBuild": "Build, install & launch",
+        "cancelBuild": "Cancel remaining steps",
+        "appLogs": "Read recent app logs",
+        "edit": "Change project",
+        "logs": "Build output",
+        "limit": "Complete run output is retained in memory and paginated for Agent tools; may contain sensitive information.",
+        "window": "Up to 10 minutes per build process. Cancellation does not undo an install already dispatched.",
+        "chosen": "Bound target",
+        "omitted": "Earlier output chunks omitted:",
+        "avdTitle": "Android virtual devices",
+        "avdList": "List installed AVDs",
+        "avdChoose": "Choose an AVD",
+        "avdPort": "Console port",
+        "avdStart": "Start temporary emulator (10 min)",
+        "avdWarn": "The Host kills its owned process at 10 minutes. Use a manually booted AVD for longer work. No snapshots are saved on stop; app data can still change.",
+        "avdCheck": "Check boot readiness",
+        "avdStop": "Stop my temporary emulator",
+        "avdReady": "Boot verified; refresh and select this serial.",
+        "devTitle": "Expo / React Native · Metro",
+        "devRoot": "Opened JavaScript application package directory",
+        "devConfirm": "Detect framework and confirm package",
+        "metroPort": "Metro port",
+        "metroStart": "Start local Metro (10 min)",
+        "metroStop": "Stop my Metro",
+        "metroNotice": "Runs the already installed project CLI. No automatic dependency install, native prebuild or server sharing. Expo --localhost and React Native --host must yield a loopback-only listener. Fast Refresh requires a connected compatible client.",
+        "metroConnect": "Connect this Android device (ADB reverse)",
+        "metroReverse": "This adds a device-local TCP mapping. Existing mappings are never overwritten. It survives the server stopping; remove it manually if not needed.",
+        "qaTitle": "Semantic QA",
+        "qaKind": "Match by",
+        "qaLabel": "Exact label",
+        "qaId": "Full accessibility/resource ID",
+        "qaValue": "Expected label or ID",
+        "qaFind": "Find matches",
+        "qaTap": "Tap one fresh match",
+        "qaPresent": "Wait for presence",
+        "qaAbsent": "Wait for absence",
+        "qaNotice": "Requires a compatible local preview server. Android coordinate dispatch is not atomic. Wait uses fresh observations; unreadable trees do not prove absence.",
+        "metroLogs": "Metro output",
+        "avdLog": "Emulator output",
+        "deviceSection": "Device binding",
+        "previewSection": "Live preview & inspection",
+        "expiresAt": "Until",
+        "connectionResult": "Device connection receipt",
+        "matchCount": "Matches",
+        "qaResult": "QA result",
+        "state.bound": "Bound",
+        "state.unbound": "Not bound",
+        "state.running": "Running",
+        "state.starting": "Starting",
+        "state.ready": "Ready",
+        "state.verified": "Foreground verified",
+        "state.launched-unverified": "Launch unverified",
+        "state.failed": "Failed",
+        "state.cancelled": "Cancelled",
+        "state.stopped": "Stopped",
+        "state.exited": "Exited",
+        "state.requested": "Requested",
+        "state.conditionSatisfied": "Condition met",
+        "state.conditionTimeout": "Timed out",
+        "state.dispatched": "Dispatched, unverified",
+        "stage.checking": "Checking selected targets",
+        "stage.building": "Building",
+        "stage.artifact": "Validating app artifact",
+        "stage.installing": "Installing on bound device",
+        "stage.launching": "Launching app",
+        "stage.verifying": "Checking foreground app",
+        "variant": "Exact Gradle variant (e.g. freeDebug)",
+        "moduleDirectory": "Custom module directory (optional)",
+        "delivery": "Android artifact delivery",
+        "deliveryApk": "Standalone APK (ABI/density-aware)",
+        "deliveryBundle": "AAB → exact-device APK set (bundletool)",
+        "discoverTargets": "Discover build targets",
+        "gradleDiscoveryNotice": "Gradle task discovery executes trusted project configuration. Candidates still require application ID confirmation.",
+        "xcodeDiscoveryNotice": "Leave target empty to list local Xcode projects; choose target then query actual schemes.",
+        "discoverNow": "Discover candidates",
+        "candidateVariant": "Choose discovered task candidate",
+        "discoveryOutput": "Discovery evidence",
+        "dependencyPrep": "Native dependency preparation",
+        "dependencyNotice": "Explicit actions only. May download or update dependency files. CocoaPods uses Podfile evidence; SwiftPM uses project references. No clean prebuild or automatic dependency upgrade.",
+        "dependencyDetect": "Inspect dependency evidence",
+        "dependencyEvidence": "Dependency evidence",
+        "dependencyNone": "No supported preparation action was established.",
+        "dependency.spm": "Resolve selected Swift packages",
+        "dependency.pods": "Run pod install",
+        "dependency.pods-locked": "Run pod install --deployment",
+        "dependency.gradle": "Resolve/report Gradle dependency graph",
+        "toolchainTitle": "Toolchain setup & guidance",
+        "toolchainNotice": "The selected platform is checked on first entry (PATH only). Explicit recheck also probes simctl or adb version without booting a device. Open official install guides for missing prerequisites, return and recheck. Cognia's current binary installer cannot represent conditional platform/framework prerequisites and does not install external executables automatically.",
+        "toolchainRun": "Recheck selected toolchain",
+        "toolMissing": "Not found",
+        "jsDependencyAdvice": "Inspect package manager and lockfiles",
+        "expoClient": "Expo client runtime",
+        "expoGo": "Expo Go",
+        "expoCustom": "Development build",
+        "expoAppId": "Confirmed development client app ID",
+        "expoNotice": "Uses the exact ready Metro server's read-only Expo SDK 58+ link discovery. Client must already be installed. A foreground client is not proof the JS project loaded.",
+        "expoConnect": "Open project on this device",
+        "flutterTitle": "Flutter development",
+        "flutterNotice": "Confirm an opened Flutter package. Pub get is explicit; run uses Flutter machine mode on this device. Managed child expires after 10 minutes. Reload/restart requires a matching daemon reply.",
+        "flutterRoot": "Flutter application directory",
+        "flutterEntry": "Dart entrypoint relative to package",
+        "flutterFlavor": "Optional exact Flutter flavor",
+        "flutterConfirm": "Confirm Flutter app",
+        "flutterPrepare": "Prepare dependencies (flutter pub get)",
+        "flutterRun": "Run Flutter on bound device",
+        "flutterStop": "Stop owned Flutter process",
+        "flutterReload": "Hot reload",
+        "flutterRestart": "Hot restart",
+        "flutterUncertain": "Previous daemon command is unconfirmed; do not replay it. Wait for a late response or stop.",
+        "flutterReceipt": "Flutter command receipt",
+        "flutterLogs": "Flutter output",
+        "state.preparing": "Preparing",
+        "state.prepared": "Preparation completed",
+        "envTitle": "Device environment",
+        "envNotice": "Fixed local simulator operations on this exact device. System acknowledgement is not proof your app responded. Some settings persist until explicitly changed.",
+        "envAction": "Simulation operation",
+        "envKind.orientation": "Orientation",
+        "envKind.location": "Location",
+        "envKind.clear-location": "Clear simulated location",
+        "envKind.battery": "Battery",
+        "envKind.reset-battery": "Reset simulated battery",
+        "envKind.network": "Network conditions",
+        "envKind.save-snapshot": "Save new Android snapshot",
+        "envOrientation": "Orientation",
+        "envLat": "Latitude",
+        "envLon": "Longitude",
+        "envBattery": "Battery level (0–100, optional)",
+        "envPlugged": "Power source (optional)",
+        "envSpeed": "Network speed (optional)",
+        "envDelay": "Network latency (optional)",
+        "envSnapshotLabel": "Optional snapshot label",
+        "envSnapshotNotice": "Saves complete guest state to a uniquely named local snapshot. Restore/delete not available; secrets/app state may be included.",
+        "envApply": "Apply to bound device",
+        "envListSnapshots": "Read saved snapshots",
+        "envReceipt": "Environment receipt",
+        "qaScenarios": "QA scenario runner",
+        "qaScenarioNotice": "Save versioned exact-selector recipes. A tap without subsequent passing assertion is not a passed scenario. Retry is read-only; cancel does not undo prior input.",
+        "qaSaved": "Saved scenario",
+        "qaNew": "New scenario",
+        "qaName": "Scenario name",
+        "qaUp": "Up",
+        "qaDown": "Down",
+        "qaRemove": "Remove step",
+        "qaStepKind": "Step",
+        "qaStep.assert": "Assert",
+        "qaStep.wait": "Wait",
+        "qaStep.tap": "Tap unique match",
+        "qaStep.screenshot": "Capture screenshot",
+        "qaCondition": "Expected condition",
+        "qaCondition.present": "Present",
+        "qaCondition.absent": "Absent",
+        "qaCondition.unique": "Unique",
+        "qaAdd": "Add step",
+        "qaSave": "Save scenario",
+        "qaRun": "Run saved scenario in Workflow",
+        "qaCancel": "Cancel run",
+        "qaDelete": "Delete recipe",
+        "qaReports": "Run history",
+        "qaViewImage": "View capture",
+        "qaRetryReadOnly": "Retry remaining reads in Workflow",
+        "qaForget": "Forget report and images",
+        "qaCompareWith": "Compare other report",
+        "qaCompare": "Compare evidence",
+        "expoMarker": "Exact project-specific visible label",
+        "expoVerify": "Verify expected app screen",
+        "nativeRelaunch": "Relaunch last built native app",
+        "nativeWorkflowTitle": "Cognia native Workflow",
+        "nativeWorkflowNotice": "Actual Cognia scheduler. Bare editor runs cannot authorize a device. Review an exact graph in this chat, then run it here. Pins, cache, expressions and automatic retries do not authorize live actions.",
+        "nativeWorkflowBuild": "Run Build → Observe → Screenshot",
+        "nativeWorkflowOpen": "Open native Workflow library",
+        "nativeWorkflowEditorId": "Exact open Workflow editor ID",
+        "nativeWorkflowPreview": "Review exact editor graph",
+        "nativeWorkflowRun": "Run reviewed native graph",
+        "nativeWorkflowCancel": "Cancel native run",
+        "nativeWorkflowEvidence": "Native Workflow receipts",
+        "nativeWorkflowImage": "View node screenshot",
+        "nativeWorkflowObservation": "View node live observation",
+        "nativeWorkflowNoProject": "Confirm native build project first.",
+        "nativeWorkflowApproval": "Only the displayed device, build project and exact ordered actions are authorized. Host success is not app behavior proof without a live assertion.",
+        "nativeWorkflowMissing": "Native Workflow API unavailable; no fallback to direct execution.",
+        "nativeWorkflowRunId": "Native run ID",
+        "nativeWorkflowGraphId": "Workflow ID",
+        "nativeWorkflowPreviewReady": "Reviewed graph (nothing dispatched yet)",
+        "workflow.nodes.action.build.label": "Build and launch bound app",
+        "workflow.nodes.action.build.description": "Build and launch bound app. Requires approved exact live run.",
+        "workflow.nodes.action.observe.label": "Observe bound virtual device",
+        "workflow.nodes.action.observe.description": "Observe bound virtual device. Requires approved exact live run.",
+        "workflow.nodes.action.find.label": "Find exact mobile element",
+        "workflow.nodes.action.find.description": "Find exact mobile element. Requires approved exact live run.",
+        "workflow.nodes.action.tap.label": "Tap exact mobile match",
+        "workflow.nodes.action.tap.description": "Tap exact mobile match. Requires approved exact live run.",
+        "workflow.nodes.action.wait.label": "Wait for mobile condition",
+        "workflow.nodes.action.wait.description": "Wait for mobile condition. Requires approved exact live run.",
+        "workflow.nodes.action.assert.label": "Assert live mobile condition",
+        "workflow.nodes.action.assert.description": "Assert live mobile condition. Requires approved exact live run.",
+        "workflow.nodes.action.screenshot.label": "Capture bound device screen",
+        "workflow.nodes.action.screenshot.description": "Capture bound device screen. Requires approved exact live run.",
+        "workflow.nodes.action.environment.label": "Set bound device environment",
+        "workflow.nodes.action.environment.description": "Set bound device environment. Requires approved exact live run.",
+        "setupPlatformTitle": "Initial device platform",
+        "setupPlatformDescription": "Choose iOS Simulator (macOS) or Android Emulator. No device is bound or started; the other platform is not required.",
+        "setupFeatureTitle": "Initial setup target",
+        "setupFeatureDescription": "Select the tools for your intended workflow. After enabling, use Cognia plugin Settings → Test or Mobile Dev to check the selected environment and open official installation guides. The pre-install wizard saves the preference but does not install or validate conditional executables.",
+        "setupFeature.device": "Attach existing virtual device",
+        "setupFeature.preview": "Live preview / semantic QA",
+        "setupFeature.native": "Native build & install",
+        "setupFeature.javascript": "Expo / React Native",
+        "setupFeature.flutter": "Flutter development",
+        "setupTestPass": "Selected PATH and SDK executable checks passed. SDK runtimes, versions, licenses, project dependencies and device readiness still need independent checks.",
+        "setupTestFail": "Selected toolchain checks did not pass. Missing or unverified:",
+        "setupChecking": "Checking setup",
+        "setupChecked": "Selected checks passed",
+        "setupPathReady": "PATH visible only",
+        "setupNeedsAttention": "Setup needs attention",
+        "setupRequired": "Needed for selected flow",
+        "setupOptional": "Optional / project-specific",
+        "setupDocs": "Official install guide",
+        "setupStatus.found": "Found",
+        "setupStatus.missing": "Not found",
+        "setupStatus.unverified": "Not verified",
+        "setupCategory.device": "Existing virtual device",
+        "setupCategory.native": "Native build toolchain",
+        "setupCategory.preview": "Preview / semantic controls",
+        "setupCategory.pods": "CocoaPods only for projects that need it",
+        "setupCategory.avd": "Create or start Android AVD externally",
+        "setupCategory.apk": "APK inspection / installation verification",
+        "setupCategory.aab": "AAB installation only",
+        "setupCategory.javascript": "Expo / React Native",
+        "setupCategory.flutter": "Flutter",
+        "setupXcodeScope": "Checks selected Xcode / simctl only, not installed Simulator runtime, licenses or device readiness.",
+        "setupAdbScope": "Checks adb version only, not system images, SDK levels or emulator availability.",
+        "setupProjectNote": "Project dependencies are checked after binding an exact worktree/package: its own Gradle wrapper, JDK/SDK levels, local Expo/React Native CLI, Flutter packages, and project-evidenced CocoaPods or Swift Package Manager. No automatic SDK installation, prebuild, or global package mutation.",
+        "setupCheckCommand": "Check mobile development setup",
+        "setupCheckCommandDescription": "Read-only test of selected platform and setup target; never installs or starts an emulator.",
+        "jsPrepTitle": "Prepare JS project",
+        "jsPrepNotice": "Review the exact plan. Expo generates the selected platform without --clean or install. Locked dependencies require a standalone checkout and pinned package manager. Cancellation may leave partial files.",
+        "jsPrepOperation": "Preparation action",
+        "jsPrepLocked": "Install locked project dependencies",
+        "jsPrepExpo": "Generate selected Expo native project (no install)",
+        "jsPrepReview": "Inspect exact preparation plan",
+        "jsPrepPlan": "Reviewed project / command",
+        "jsPrepConfirm": "Run reviewed preparation",
+        "jsPrepStatus": "Preparation receipt & logs",
+        "jsPrepCancel": "Cancel this preparation",
+        "snapshotLifecycleTitle": "Owned Android snapshots",
+        "snapshotLifecycleNotice": "Only snapshots confirmed as created by this exact binding can change. Restore rolls back guest state, invalidates the old binding even on unknown delivery, and requires rebind. Stop development first. External snapshots are read-only.",
+        "snapshotOwned": "Owned snapshot",
+        "snapshotOperation": "Snapshot operation",
+        "snapshotRestore": "Restore snapshot and invalidate binding",
+        "snapshotDelete": "Delete exactly this owned snapshot",
+        "snapshotConfirm": "Confirm selected snapshot operation",
+        "archiveTitle": "QA report archive & export",
+        "archiveNotice": "Explicitly save a report and captured screenshots to local plugin storage, without an encryption guarantee. Export creates a native JSON artifact in this chat; include images only on explicit selection. Deleting an archive does not delete exported artifacts.",
+        "archiveRefresh": "Refresh current and saved reports",
+        "archiveMemory": "Completed QA report",
+        "archiveSave": "Save this report locally with evidence",
+        "archiveSaved": "Saved QA archive",
+        "archiveExport": "Export report as chat artifact (no images)",
+        "archiveExportImages": "Export report with screenshot evidence",
+        "archiveForget": "Delete this local QA archive",
+        "cleanupTitle": "Recover / release owned resources",
+        "cleanupNotice": "Finish or cancel build/QA/preparation first. Stop only owned Flutter, Metro, preview and confirmed reverse mapping, then release workspaces. External processes/devices remain. Unknown cleanup blocks new work until reviewed.",
+        "cleanupRelease": "Release and stop owned resources",
+        "cleanupAvd": "Release and also stop this chat's owned AVD",
+        "androidKeyTitle": "Android test keys",
+        "androidKeyNotice": "One allowlisted key sent to the bound Android emulator; verify the actual screen after dispatch.",
+        "androidKeySelect": "Fixed test key",
+        "androidKeySend": "Send selected key",
+        "inventoryCheck": "Check configured virtual-device inventory"
+      },
+      "zh-CN": {
+        "manifest.name": "移动端开发",
+        "manifest.description": "Cognia 原生 Workflow 调度本地移动开发与 QA",
+        "panel.title": "移动设备",
+        "platform": "平台",
+        "device": "设备",
+        "port": "预览端口",
+        "refresh": "刷新运行中的设备",
+        "choose": "选择设备",
+        "bind": "绑定当前会话",
+        "release": "释放设备",
+        "preview": "打开实时预览",
+        "observe": "读取 UI 树",
+        "intro": "先绑定运行中的本地虚拟设备。构建、安装不需要预览服务；实时互动单独连接本地预览。",
+        "notice": "预览可能显示多台设备，请选择已绑定设备；交给其他会话或外部客户端前先释放。",
+        "busy": "处理中…",
+        "empty": "未发现运行中的虚拟设备。",
+        "opened": "已请求打开预览，请核对实际显示设备。",
+        "tree": "最新无障碍树",
+        "ios": "iOS 模拟器",
+        "android": "Android 模拟器",
+        "listCold": "列出尚未开机的 iOS 模拟器",
+        "boot": "启动",
+        "bootSent": "已请求开机；设备就绪后刷新运行列表。",
+        "screenshot": "截取设备当前画面",
+        "startServer": "启动 10 分钟 Android 预览",
+        "stopServer": "停止我启动的预览",
+        "previewChanged": "预览进程状态已更新。",
+        "buildTitle": "构建并运行",
+        "root": "已打开的 worktree（绝对路径）",
+        "dir": "原生工程相对 worktree 的目录",
+        "module": "Gradle 模块（标准 Debug APK）",
+        "target": "相对原生目录的 Xcode 工程或 workspace",
+        "scheme": "Xcode scheme",
+        "appId": "准确的应用 ID / Bundle ID",
+        "pin": "确认此工程和设备",
+        "trust": "构建会运行此 checkout 的脚本，可能下载依赖，并替换模拟器中的指定应用。请只运行可信工程。",
+        "runBuild": "构建 → 安装 → 启动",
+        "cancelBuild": "取消剩余步骤",
+        "appLogs": "读取近期应用日志",
+        "edit": "更换工程",
+        "logs": "构建输出",
+        "limit": "内存保留本次完整工具链输出；Agent 分页读取，注意敏感数据。",
+        "window": "每个构建进程最长 10 分钟；取消不会撤销已发出的安装。",
+        "chosen": "已绑定目标",
+        "omitted": "较早输出块已省略：",
+        "avdTitle": "Android 虚拟设备",
+        "avdList": "列出已安装的 AVD",
+        "avdChoose": "选择 AVD",
+        "avdPort": "Console 端口",
+        "avdStart": "启动临时模拟器（10 分钟）",
+        "avdWarn": "Host 最长 10 分钟后会结束其持有的进程。长时间开发请手动启动 AVD；停止时不保存快速启动快照，但应用数据仍可能变化。",
+        "avdCheck": "核对开机就绪状态",
+        "avdStop": "停止我启动的临时模拟器",
+        "avdReady": "已确认开机，请刷新并选择此 serial。",
+        "devTitle": "Expo / React Native · Metro",
+        "devRoot": "已打开的 JavaScript 应用包目录",
+        "devConfirm": "检测框架并确认应用包",
+        "metroPort": "Metro 端口",
+        "metroStart": "启动本地 Metro（10 分钟）",
+        "metroStop": "停止此会话的 Metro",
+        "metroNotice": "运行已安装的工程 CLI；不会自动安装依赖、执行 native prebuild 或共享开发服务器。仅接受环回监听。Fast Refresh 需要兼容 App 已连接。",
+        "metroConnect": "连接此 Android 设备（ADB reverse）",
+        "metroReverse": "添加设备内 TCP 映射，不覆盖已有映射。服务停止后映射仍在；不再需要时请手动移除。",
+        "qaTitle": "语义测试",
+        "qaKind": "匹配方式",
+        "qaLabel": "精确标签",
+        "qaId": "完整无障碍 / 资源 ID",
+        "qaValue": "期望标签或 ID",
+        "qaFind": "查找匹配",
+        "qaTap": "点击唯一的最新匹配",
+        "qaPresent": "等待出现",
+        "qaAbsent": "等待消失",
+        "qaNotice": "需要兼容本地预览。Android 点击与查找并非原子操作。条件等待使用真实新观测，读取失败不能证明元素不存在。",
+        "metroLogs": "Metro 输出",
+        "avdLog": "模拟器输出",
+        "deviceSection": "设备绑定",
+        "previewSection": "实时预览与观察",
+        "expiresAt": "有效至",
+        "connectionResult": "设备连接回执",
+        "matchCount": "匹配数量",
+        "qaResult": "测试结果",
+        "state.bound": "已绑定",
+        "state.unbound": "未绑定",
+        "state.running": "运行中",
+        "state.starting": "启动中",
+        "state.ready": "就绪",
+        "state.verified": "已确认前台 App",
+        "state.launched-unverified": "启动未确认",
+        "state.failed": "失败",
+        "state.cancelled": "已取消",
+        "state.stopped": "已停止",
+        "state.exited": "已退出",
+        "state.requested": "已请求",
+        "state.conditionSatisfied": "条件已满足",
+        "state.conditionTimeout": "条件超时",
+        "state.dispatched": "已派发，未验证",
+        "stage.checking": "核对所选目标",
+        "stage.building": "构建中",
+        "stage.artifact": "核验应用产物",
+        "stage.installing": "安装到绑定设备",
+        "stage.launching": "启动应用",
+        "stage.verifying": "读取前台应用状态",
+        "variant": "准确 Gradle variant（如 freeDebug）",
+        "moduleDirectory": "自定义模块目录（可选）",
+        "delivery": "Android 产物安装方式",
+        "deliveryApk": "独立 APK（核对 ABI/密度）",
+        "deliveryBundle": "AAB → 指定设备 APK 集（bundletool）",
+        "discoverTargets": "发现构建目标",
+        "gradleDiscoveryNotice": "Gradle 任务发现会运行可信工程配置；仍须确认实际应用 ID。",
+        "xcodeDiscoveryNotice": "目标留空时列出本地 Xcode 工程；选择目标后查询真实 scheme。",
+        "discoverNow": "发现候选项",
+        "candidateVariant": "选择构建任务候选项",
+        "discoveryOutput": "发现证据",
+        "dependencyPrep": "原生依赖准备",
+        "dependencyNotice": "仅明确选择后执行，可能下载或修改依赖。CocoaPods 依据 Podfile，SwiftPM 依据工程包引用；不自动 clean prebuild 或升级。",
+        "dependencyDetect": "检查依赖证据",
+        "dependencyEvidence": "依赖证据",
+        "dependencyNone": "未找到可确证的依赖准备操作。",
+        "dependency.spm": "解析指定 Swift packages",
+        "dependency.pods": "执行 pod install",
+        "dependency.pods-locked": "执行 pod install --deployment",
+        "dependency.gradle": "解析/查看 Gradle 依赖图",
+        "toolchainTitle": "工具链准备与缺项指引",
+        "toolchainNotice": "首次进入时只读所选平台的 PATH；主动复查还会核验 simctl 或 adb 版本，不启动任何设备。缺项可打开官方安装指引，完成后复查。当前 Cognia 二进制安装机制无法表达条件平台/框架依赖，也不会自动安装外部程序。",
+        "toolchainRun": "复查所选工具链",
+        "toolMissing": "未找到",
+        "jsDependencyAdvice": "检查包管理器与 lockfile",
+        "expoClient": "Expo 客户端类型",
+        "expoGo": "Expo Go",
+        "expoCustom": "开发版客户端",
+        "expoAppId": "已确认的开发版 App ID",
+        "expoNotice": "仅使用当前 Metro 的 Expo SDK 58+ 只读链接发现。客户端必须已安装；前台客户端不代表 JS 项目已加载。",
+        "expoConnect": "在绑定设备打开项目",
+        "flutterTitle": "Flutter 开发",
+        "flutterNotice": "明确绑定已打开 Flutter 工程。Pub get 单独审批；run 使用绑定设备及 machine 协议，子进程上限 10 分钟。热重载/重启以匹配的 daemon 回执为准。",
+        "flutterRoot": "Flutter 应用目录",
+        "flutterEntry": "相对工程的 Dart 入口",
+        "flutterFlavor": "准确 Flutter flavor（可选）",
+        "flutterConfirm": "确认 Flutter 工程",
+        "flutterPrepare": "准备依赖（flutter pub get）",
+        "flutterRun": "在指定设备运行 Flutter",
+        "flutterStop": "停止自有 Flutter 进程",
+        "flutterReload": "热重载",
+        "flutterRestart": "热重启",
+        "flutterUncertain": "上次 daemon 命令未确认；不要重放。等待迟到回执或明确停止。",
+        "flutterReceipt": "Flutter 命令回执",
+        "flutterLogs": "Flutter 输出",
+        "state.preparing": "准备中",
+        "state.prepared": "准备命令完成",
+        "envTitle": "设备测试环境",
+        "envNotice": "只向当前设备发送固定模拟操作。系统回执不代表 App 已响应；部分设置持续有效，需明确修改。",
+        "envAction": "模拟操作",
+        "envKind.orientation": "屏幕方向",
+        "envKind.location": "地理位置",
+        "envKind.clear-location": "清除模拟位置",
+        "envKind.battery": "电池",
+        "envKind.reset-battery": "恢复模拟电池",
+        "envKind.network": "网络条件",
+        "envKind.save-snapshot": "保存新的 Android 快照",
+        "envOrientation": "方向",
+        "envLat": "纬度",
+        "envLon": "经度",
+        "envBattery": "电池百分比（0–100，可选）",
+        "envPlugged": "电源（可选）",
+        "envSpeed": "网络速度（可选）",
+        "envDelay": "网络延迟（可选）",
+        "envSnapshotLabel": "快照标签（可选）",
+        "envSnapshotNotice": "完整 guest 状态以唯一名称保存在本机，可能含私密数据。暂不提供恢复/删除。",
+        "envApply": "应用到绑定设备",
+        "envListSnapshots": "读取已有快照",
+        "envReceipt": "环境操作回执",
+        "qaScenarios": "QA 场景运行器",
+        "qaScenarioNotice": "保存带版本的精确匹配步骤；点击后未通过断言不算场景通过。重试仅限读取；取消不撤销过去输入。",
+        "qaSaved": "已保存场景",
+        "qaNew": "新建场景",
+        "qaName": "场景名称",
+        "qaUp": "上移",
+        "qaDown": "下移",
+        "qaRemove": "移除步骤",
+        "qaStepKind": "步骤类型",
+        "qaStep.assert": "断言",
+        "qaStep.wait": "等待",
+        "qaStep.tap": "点击唯一匹配",
+        "qaStep.screenshot": "截图",
+        "qaCondition": "期望条件",
+        "qaCondition.present": "出现",
+        "qaCondition.absent": "消失",
+        "qaCondition.unique": "唯一",
+        "qaAdd": "添加步骤",
+        "qaSave": "保存场景",
+        "qaRun": "通过 Workflow 运行所选场景",
+        "qaCancel": "取消场景",
+        "qaDelete": "删除配方",
+        "qaReports": "运行历史",
+        "qaViewImage": "查看截图",
+        "qaRetryReadOnly": "通过 Workflow 仅重试剩余读取",
+        "qaForget": "忘记报告及截图",
+        "qaCompareWith": "对比另一份报告",
+        "qaCompare": "对比证据",
+        "expoMarker": "该项目特有的准确页面标签",
+        "expoVerify": "核验客户端与期望页面",
+        "nativeRelaunch": "重新启动上次构建的原生 App",
+        "nativeWorkflowTitle": "Cognia 原生 Workflow",
+        "nativeWorkflowNotice": "真实调用 Cognia 调度器。编辑器裸跑无法获得设备授权；请在本会话核对准确原生图后运行。pin/cache、动态表达式和自动重试不能授权实时操作。",
+        "nativeWorkflowBuild": "运行 构建 → 观察 → 截图",
+        "nativeWorkflowOpen": "打开原生 Workflow 库",
+        "nativeWorkflowEditorId": "准确的已打开 Workflow 编辑器 ID",
+        "nativeWorkflowPreview": "核对准确的编辑器图",
+        "nativeWorkflowRun": "运行已核对的原生图",
+        "nativeWorkflowCancel": "取消原生运行",
+        "nativeWorkflowEvidence": "原生 Workflow 回执",
+        "nativeWorkflowImage": "查看节点截图",
+        "nativeWorkflowObservation": "查看节点实时观察",
+        "nativeWorkflowNoProject": "先确认原生构建工程。",
+        "nativeWorkflowApproval": "仅授权这里显示的设备、工程与准确顺序动作。Host 成功不代表 App 行为已通过实时断言。",
+        "nativeWorkflowMissing": "原生 Workflow API 不可用；不会回退为直接执行。",
+        "nativeWorkflowRunId": "原生运行 ID",
+        "nativeWorkflowGraphId": "Workflow ID",
+        "nativeWorkflowPreviewReady": "已核对原生图（尚未派发操作）",
+        "workflow.nodes.action.build.label": "构建并启动绑定应用",
+        "workflow.nodes.action.build.description": "构建并启动绑定应用。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.observe.label": "实时观察绑定设备",
+        "workflow.nodes.action.observe.description": "实时观察绑定设备。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.find.label": "查找精确移动元素",
+        "workflow.nodes.action.find.description": "查找精确移动元素。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.tap.label": "点击唯一移动匹配",
+        "workflow.nodes.action.tap.description": "点击唯一移动匹配。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.wait.label": "等待移动端条件",
+        "workflow.nodes.action.wait.description": "等待移动端条件。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.assert.label": "断言实时移动端条件",
+        "workflow.nodes.action.assert.description": "断言实时移动端条件。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.screenshot.label": "截取绑定设备画面",
+        "workflow.nodes.action.screenshot.description": "截取绑定设备画面。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "workflow.nodes.action.environment.label": "设置绑定设备环境",
+        "workflow.nodes.action.environment.description": "设置绑定设备环境。必须从 Mobile Dev 确认本次准确设备后运行。",
+        "setupPlatformTitle": "默认设备平台",
+        "setupPlatformDescription": "选择 iOS Simulator（macOS）或 Android Emulator。不绑定或启动设备，不要求同时安装另一平台。",
+        "setupFeatureTitle": "初始开发场景",
+        "setupFeatureDescription": "选择实际需要的工具链。启用后可在 Cognia 插件设置使用「测试」，或打开移动设备面板查看缺项与官方安装指引。预安装向导仅保存偏好，当前不能检查/安装条件二进制依赖。",
+        "setupFeature.device": "连接已有虚拟设备",
+        "setupFeature.preview": "实时预览与语义 QA",
+        "setupFeature.native": "原生构建与安装",
+        "setupFeature.javascript": "Expo / React Native",
+        "setupFeature.flutter": "Flutter 开发",
+        "setupTestPass": "已通过所选 PATH 和 SDK 可执行程序检查；SDK runtime、版本、许可、项目依赖和设备就绪仍需独立核验。",
+        "setupTestFail": "所选工具链检查未通过。缺失或未核验：",
+        "setupChecking": "正在检查",
+        "setupChecked": "所选检查通过",
+        "setupPathReady": "仅 PATH 可见",
+        "setupNeedsAttention": "需要完善环境",
+        "setupRequired": "所选场景所需",
+        "setupOptional": "可选 / 取决于项目",
+        "setupDocs": "官方安装指引",
+        "setupStatus.found": "已找到",
+        "setupStatus.missing": "未找到",
+        "setupStatus.unverified": "未核验",
+        "setupCategory.device": "连接已有虚拟设备",
+        "setupCategory.native": "原生构建工具链",
+        "setupCategory.preview": "实时预览 / 语义操作",
+        "setupCategory.pods": "仅项目需要 CocoaPods 时",
+        "setupCategory.avd": "外部创建或启动 Android AVD",
+        "setupCategory.apk": "APK 检查与安装核验",
+        "setupCategory.aab": "仅 AAB 安装",
+        "setupCategory.javascript": "Expo / React Native",
+        "setupCategory.flutter": "Flutter",
+        "setupXcodeScope": "仅检查选中的 Xcode 与 simctl，不核验已安装 Simulator runtime、许可或设备就绪。",
+        "setupAdbScope": "仅检查 adb 版本响应，不核验系统镜像、SDK 版本或模拟器是否就绪。",
+        "setupProjectNote": "绑定确切 worktree/package 后再检查项目依赖：项目 Gradle wrapper、JDK/SDK 版本、本地 Expo/React Native CLI、Flutter Packages、由工程证据决定的 CocoaPods 或 Swift Package Manager。不自动安装 SDK、prebuild 或修改全局包。",
+        "setupCheckCommand": "检查移动开发环境",
+        "setupCheckCommandDescription": "只读检查所选平台与开发场景，不安装或启动模拟器。",
+        "jsPrepTitle": "JS 工程准备",
+        "jsPrepNotice": "先审核确切计划。Expo 仅生成选定平台，不 --clean 或装包。冻结依赖需独立工作树和锁定包管理器；取消可能留下部分文件。",
+        "jsPrepOperation": "准备动作",
+        "jsPrepLocked": "按锁文件安装工程依赖",
+        "jsPrepExpo": "生成选定 Expo 原生工程（不安装）",
+        "jsPrepReview": "检查确切准备计划",
+        "jsPrepPlan": "已审核工程 / 命令",
+        "jsPrepConfirm": "执行审核后的准备",
+        "jsPrepStatus": "准备回执与日志",
+        "jsPrepCancel": "取消此次准备",
+        "snapshotLifecycleTitle": "Android 自有快照",
+        "snapshotLifecycleNotice": "仅可变更本绑定确认创建的快照。恢复回滚 guest、使旧绑定失效，即使回执不明也需重新绑定。先停止开发；外部快照只读。",
+        "snapshotOwned": "本绑定拥有的快照",
+        "snapshotOperation": "快照操作",
+        "snapshotRestore": "恢复并使旧设备绑定失效",
+        "snapshotDelete": "删除选中的自有快照",
+        "snapshotConfirm": "确认选定快照操作",
+        "archiveTitle": "QA 报告归档与导出",
+        "archiveNotice": "显式将报告和截图保存到插件本地存储，不保证加密。导出创建本聊天原生 JSON Artifact；仅明确选择才含截图。删除归档不删除已导出 Artifact。",
+        "archiveRefresh": "刷新当前与已保存报告",
+        "archiveMemory": "已完成 QA 报告",
+        "archiveSave": "将此报告及证据保存在本机",
+        "archiveSaved": "本地 QA 归档",
+        "archiveExport": "导出聊天 Artifact（不含截图）",
+        "archiveExportImages": "导出报告与截图证据",
+        "archiveForget": "删除此本地归档",
+        "cleanupTitle": "回收 / 释放自有资源",
+        "cleanupNotice": "先结束或取消构建、QA、准备。仅停止自有 Flutter、Metro、预览及确证 reverse 映射，再释放工作树。保留外部进程和设备。不确定清理阻断新操作，待核验。",
+        "cleanupRelease": "释放并停止自有资源",
+        "cleanupAvd": "释放并一并停止本聊天拥有的 AVD",
+        "androidKeyTitle": "Android 测试按键",
+        "androidKeyNotice": "仅向当前绑定的 Android 虚拟设备发送一个允许的固定按键；投递后请核验屏幕。",
+        "androidKeySelect": "固定测试按键",
+        "androidKeySend": "发送选定按键",
+        "inventoryCheck": "检查已配置虚拟设备与 runtime"
+      }
+    }
+  },
+  "permissionJustifications": {
+    "canvas:run": "Run explicitly reviewed local mobile graphs through native Workflow",
+    "workflow:read": "Read only explicitly selected open workflow editor graphs for review",
+    "extension:workflow": "Register native typed mobile nodes requiring per-run authorization",
+    "filesystem:write": "Explicit save/delete QA reports and evidence in plugin-local SDK data directory.",
+    "artifact:write": "Explicitly export this chat's selected report to a native JSON artifact; screenshot export opt-in."
+  },
+  "workflows": {
+    "nodes": [
+      {
+        "kind": "action.build",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Build and launch bound app",
+        "description": "Build and launch bound app. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "Hammer",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "defaultParams": {},
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 1800000
+      },
+      {
+        "kind": "action.observe",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Observe bound virtual device",
+        "description": "Observe bound virtual device. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "Smartphone",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "defaultParams": {},
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 120000
+      },
+      {
+        "kind": "action.find",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Find exact mobile element",
+        "description": "Find exact mobile element. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "Search",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "selectorKind": {
+              "type": "string",
+              "enum": ["label", "id"]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["selectorKind", "value"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "selectorKind": "label",
+          "value": "Welcome"
+        },
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 120000
+      },
+      {
+        "kind": "action.tap",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Tap exact mobile match",
+        "description": "Tap exact mobile match. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "MousePointer2",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "selectorKind": {
+              "type": "string",
+              "enum": ["label", "id"]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["selectorKind", "value"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "selectorKind": "label",
+          "value": "Continue"
+        },
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 120000
+      },
+      {
+        "kind": "action.wait",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Wait for mobile condition",
+        "description": "Wait for mobile condition. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "Clock",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "selectorKind": {
+              "type": "string",
+              "enum": ["label", "id"]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            },
+            "condition": {
+              "type": "string",
+              "enum": ["present", "absent", "unique"]
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 45000
+            }
+          },
+          "required": ["selectorKind", "value", "condition"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "selectorKind": "label",
+          "value": "Welcome",
+          "condition": "present",
+          "timeoutMs": 12000
+        },
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 120000
+      },
+      {
+        "kind": "action.assert",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Assert live mobile condition",
+        "description": "Assert live mobile condition. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "CheckCircle",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "selectorKind": {
+              "type": "string",
+              "enum": ["label", "id"]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1
+            },
+            "condition": {
+              "type": "string",
+              "enum": ["present", "absent", "unique"]
+            }
+          },
+          "required": ["selectorKind", "value", "condition"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "selectorKind": "label",
+          "value": "Welcome",
+          "condition": "unique"
+        },
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 120000
+      },
+      {
+        "kind": "action.screenshot",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Capture bound device screen",
+        "description": "Capture bound device screen. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "Camera",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "defaultParams": {},
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 120000
+      },
+      {
+        "kind": "action.environment",
+        "typeVersion": 1,
+        "category": "plugin",
+        "label": "Set bound device environment",
+        "description": "Set bound device environment. Live device requires explicit per-run authorization from Mobile Dev.",
+        "iconName": "Settings",
+        "paramsSchema": {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "orientation",
+                    "location",
+                    "clear-location",
+                    "battery",
+                    "reset-battery",
+                    "network",
+                    "save-snapshot"
+                  ]
+                },
+                "orientation": {
+                  "type": "string",
+                  "enum": ["portrait", "portrait_upside_down", "landscape_left", "landscape_right"]
+                },
+                "latitude": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "longitude": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 180
+                },
+                "level": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "plugged": {
+                  "type": "string",
+                  "enum": ["ac", "usb", "wireless", "none"]
+                },
+                "speed": {
+                  "type": "string",
+                  "enum": ["gsm", "edge", "lte", "full"]
+                },
+                "delay": {
+                  "type": "string",
+                  "enum": ["gprs", "edge", "umts", "none"]
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 18
+                }
+              },
+              "required": ["kind"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["operation"],
+          "additionalProperties": false
+        },
+        "defaultParams": {
+          "operation": {
+            "kind": "orientation",
+            "orientation": "portrait"
+          }
+        },
+        "desktopOnly": true,
+        "requires": ["shell"],
+        "retryable": false,
+        "timeoutMs": 300000
+      }
+    ]
+  },
+  "workflowTemplates": [
+    {
+      "id": "mobile-build-inspect",
+      "name": "Mobile · Build and inspect",
+      "description": "Review exact project and device in Mobile Dev to schedule live build, observation and screenshot.",
+      "category": "automation",
+      "icon": "Smartphone",
+      "complexity": "starter",
+      "nodes": [
+        {
+          "id": "trigger",
+          "type": "trigger.manual",
+          "typeVersion": 1,
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "label": "Manual (review in Mobile Dev)",
+            "params": {}
+          }
+        },
+        {
+          "id": "mobile-0",
+          "type": "cognia-mobile-dev.action.build",
+          "typeVersion": 1,
+          "position": {
+            "x": 260,
+            "y": 0
+          },
+          "data": {
+            "label": "Build and launch bound app",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-1",
+          "type": "cognia-mobile-dev.action.observe",
+          "typeVersion": 1,
+          "position": {
+            "x": 520,
+            "y": 0
+          },
+          "data": {
+            "label": "Observe bound virtual device",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-2",
+          "type": "cognia-mobile-dev.action.screenshot",
+          "typeVersion": 1,
+          "position": {
+            "x": 780,
+            "y": 0
+          },
+          "data": {
+            "label": "Capture bound device screen",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e0",
+          "source": "trigger",
+          "target": "mobile-0",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e1",
+          "source": "mobile-0",
+          "target": "mobile-1",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e2",
+          "source": "mobile-1",
+          "target": "mobile-2",
+          "data": {
+            "kind": "default"
+          }
+        }
+      ],
+      "settings": {
+        "errorPolicy": "stop",
+        "maxConcurrency": 1,
+        "concurrency": 1,
+        "riskGating": true,
+        "retryDefaults": {
+          "attempts": 1,
+          "backoff": "fixed",
+          "baseMs": 0
+        }
+      },
+      "requires": {
+        "pluginNodeKinds": [
+          "cognia-mobile-dev.action.build",
+          "cognia-mobile-dev.action.observe",
+          "cognia-mobile-dev.action.screenshot"
+        ]
+      }
+    },
+    {
+      "id": "mobile-qa-flow",
+      "name": "Mobile · Exact UI smoke",
+      "description": "Edit exact static selectors, review the graph in Mobile Dev before running; no bare editor authorization.",
+      "category": "automation",
+      "icon": "Smartphone",
+      "complexity": "starter",
+      "nodes": [
+        {
+          "id": "trigger",
+          "type": "trigger.manual",
+          "typeVersion": 1,
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "label": "Manual (review in Mobile Dev)",
+            "params": {}
+          }
+        },
+        {
+          "id": "mobile-0",
+          "type": "cognia-mobile-dev.action.observe",
+          "typeVersion": 1,
+          "position": {
+            "x": 260,
+            "y": 0
+          },
+          "data": {
+            "label": "Observe bound virtual device",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-1",
+          "type": "cognia-mobile-dev.action.tap",
+          "typeVersion": 1,
+          "position": {
+            "x": 520,
+            "y": 0
+          },
+          "data": {
+            "label": "Tap exact mobile match",
+            "params": {
+              "selectorKind": "label",
+              "value": "Continue"
+            },
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-2",
+          "type": "cognia-mobile-dev.action.wait",
+          "typeVersion": 1,
+          "position": {
+            "x": 780,
+            "y": 0
+          },
+          "data": {
+            "label": "Wait for mobile condition",
+            "params": {
+              "selectorKind": "label",
+              "value": "Welcome",
+              "condition": "present",
+              "timeoutMs": 12000
+            },
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-3",
+          "type": "cognia-mobile-dev.action.assert",
+          "typeVersion": 1,
+          "position": {
+            "x": 1040,
+            "y": 0
+          },
+          "data": {
+            "label": "Assert live mobile condition",
+            "params": {
+              "selectorKind": "label",
+              "value": "Welcome",
+              "condition": "unique"
+            },
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-4",
+          "type": "cognia-mobile-dev.action.screenshot",
+          "typeVersion": 1,
+          "position": {
+            "x": 1300,
+            "y": 0
+          },
+          "data": {
+            "label": "Capture bound device screen",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e0",
+          "source": "trigger",
+          "target": "mobile-0",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e1",
+          "source": "mobile-0",
+          "target": "mobile-1",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e2",
+          "source": "mobile-1",
+          "target": "mobile-2",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e3",
+          "source": "mobile-2",
+          "target": "mobile-3",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e4",
+          "source": "mobile-3",
+          "target": "mobile-4",
+          "data": {
+            "kind": "default"
+          }
+        }
+      ],
+      "settings": {
+        "errorPolicy": "stop",
+        "maxConcurrency": 1,
+        "concurrency": 1,
+        "riskGating": true,
+        "retryDefaults": {
+          "attempts": 1,
+          "backoff": "fixed",
+          "baseMs": 0
+        }
+      },
+      "requires": {
+        "pluginNodeKinds": [
+          "cognia-mobile-dev.action.observe",
+          "cognia-mobile-dev.action.tap",
+          "cognia-mobile-dev.action.wait",
+          "cognia-mobile-dev.action.assert",
+          "cognia-mobile-dev.action.screenshot"
+        ]
+      }
+    },
+    {
+      "id": "mobile-environment-check",
+      "name": "Mobile · Environment check",
+      "description": "Review fixed simulator operation and capture evidence from the exact selected device.",
+      "category": "automation",
+      "icon": "Smartphone",
+      "complexity": "starter",
+      "nodes": [
+        {
+          "id": "trigger",
+          "type": "trigger.manual",
+          "typeVersion": 1,
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "label": "Manual (review in Mobile Dev)",
+            "params": {}
+          }
+        },
+        {
+          "id": "mobile-0",
+          "type": "cognia-mobile-dev.action.environment",
+          "typeVersion": 1,
+          "position": {
+            "x": 260,
+            "y": 0
+          },
+          "data": {
+            "label": "Set bound device environment",
+            "params": {
+              "operation": {
+                "kind": "orientation",
+                "orientation": "portrait"
+              }
+            },
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-1",
+          "type": "cognia-mobile-dev.action.observe",
+          "typeVersion": 1,
+          "position": {
+            "x": 520,
+            "y": 0
+          },
+          "data": {
+            "label": "Observe bound virtual device",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        },
+        {
+          "id": "mobile-2",
+          "type": "cognia-mobile-dev.action.screenshot",
+          "typeVersion": 1,
+          "position": {
+            "x": 780,
+            "y": 0
+          },
+          "data": {
+            "label": "Capture bound device screen",
+            "params": {},
+            "notes": "Run from the exact Mobile Dev session after review. No authorization from a bare editor node."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e0",
+          "source": "trigger",
+          "target": "mobile-0",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e1",
+          "source": "mobile-0",
+          "target": "mobile-1",
+          "data": {
+            "kind": "default"
+          }
+        },
+        {
+          "id": "e2",
+          "source": "mobile-1",
+          "target": "mobile-2",
+          "data": {
+            "kind": "default"
+          }
+        }
+      ],
+      "settings": {
+        "errorPolicy": "stop",
+        "maxConcurrency": 1,
+        "concurrency": 1,
+        "riskGating": true,
+        "retryDefaults": {
+          "attempts": 1,
+          "backoff": "fixed",
+          "baseMs": 0
+        }
+      },
+      "requires": {
+        "pluginNodeKinds": [
+          "cognia-mobile-dev.action.environment",
+          "cognia-mobile-dev.action.observe",
+          "cognia-mobile-dev.action.screenshot"
+        ]
+      }
+    }
+  ],
+  "requires": {
+    "binaries": []
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "setupPlatform": {
+        "type": "string",
+        "title": "Initial device platform",
+        "titleKey": "setupPlatformTitle",
+        "description": "Choose the initial toolchain. This does not bind or start a device and does not require the other platform.",
+        "descriptionKey": "setupPlatformDescription",
+        "enum": ["ios", "android"],
+        "enumItemLabels": ["iOS Simulator (macOS)", "Android Emulator"],
+        "enumItemLabelKeys": ["ios", "android"],
+        "default": "ios",
+        "order": 1
+      },
+      "setupFeature": {
+        "type": "string",
+        "title": "Initial setup target",
+        "titleKey": "setupFeatureTitle",
+        "description": "Check the tools for your selected workflow. Other toolchains and project-specific dependencies remain optional. After enabling use Cognia Settings → Test to check the target or Mobile Dev to open installation guides.",
+        "descriptionKey": "setupFeatureDescription",
+        "enum": ["device", "preview", "native", "javascript", "flutter"],
+        "enumItemLabels": [
+          "Attach existing virtual device",
+          "Live preview / semantic QA",
+          "Native build & install",
+          "Expo / React Native",
+          "Flutter development"
+        ],
+        "enumItemLabelKeys": [
+          "setupFeature.device",
+          "setupFeature.preview",
+          "setupFeature.native",
+          "setupFeature.javascript",
+          "setupFeature.flutter"
+        ],
+        "default": "device",
+        "order": 2
+      }
+    }
+  },
+  "defaultConfig": {
+    "setupPlatform": "ios",
+    "setupFeature": "device"
+  },
+  "configTest": {
+    "command": "mobile-check-setup",
+    "timeoutMs": 60000
+  },
+  "commands": [
+    {
+      "id": "mobile-check-setup",
+      "name": "Check mobile development setup",
+      "nameKey": "setupCheckCommand",
+      "description": "Read-only check of selected platform and setup target; never installs or starts an emulator.",
+      "descriptionKey": "setupCheckCommandDescription"
+    }
+  ]
+}
