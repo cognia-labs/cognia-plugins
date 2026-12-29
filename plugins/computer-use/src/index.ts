@@ -197,7 +197,9 @@ const CLICK_TEXT_SCHEMA = {
     occurrence: {
       type: "integer",
       minimum: 1,
-      description: "Which match to click when several match (1-based, default 1).",
+      description:
+        "Which one to click when several text blocks read the same as query: 1-based, in " +
+        "reading order. Leave it out for a text that appears once.",
     },
     button: { type: "string", enum: ["left", "right", "middle"] },
     doubleClick: { type: "boolean" },
@@ -225,6 +227,9 @@ const FIND_TEXT_DESCRIPTION =
 const CLICK_TEXT_DESCRIPTION =
   "Locate on-screen text by OCR and click it. Same fallback role as find_text: reach for it " +
   "only when query_elements cannot see the target. Pass state from get_app_state. " +
+  "Only a text block that reads exactly the query is clicked, never one that merely contains it. " +
+  "When several blocks read the same, nothing is clicked and the error lists them: decide which " +
+  "one is meant and pass its number as occurrence, instead of trying the first. " +
   "If its token expires during OCR, re-read app state and repeat OCR; never reuse the old token."
 
 const GET_APP_STATE_DESCRIPTION =
@@ -512,7 +517,10 @@ function buildPluginTools(
       },
       execute: async (args, context) => {
         const input = args as unknown as { request: ActionRequest }
-        return automation.performAction(input.request, origin(context))
+        const signal = context?.signal
+        signal?.throwIfAborted()
+        const options = { ...origin(context), ...(signal ? { signal } : {}) }
+        return automation.performAction(input.request, options)
       },
     }),
   ]

@@ -548,3 +548,60 @@ describe("computer-use plugin teardown", () => {
     expect(definition.deactivate).toBeUndefined()
   })
 })
+
+describe("click_text when several blocks read the same", () => {
+  it("tells the model that a repeated text needs an occurrence", async () => {
+    const { definition } = await getTool("click_text")
+    expect(definition.description).toMatch(/reads exactly the query/)
+    expect(definition.description).toMatch(/pass its number as occurrence/)
+    const { properties } = definition.parametersSchema as {
+      properties: { occurrence: { minimum: number; description: string } }
+    }
+    expect(properties.occurrence.minimum).toBe(1)
+    expect(properties.occurrence.description).toMatch(/reading order/)
+    expect(properties.occurrence.description).not.toMatch(/default/)
+  })
+
+  it("passes the chosen occurrence on, and adds none of its own", async () => {
+    const tool = await getTool("click_text")
+    const state = buildRevision()
+    await tool.execute({ query: "Send", state, occurrence: 2 }, { config: {} })
+    expect(mockedAutomation.clickText).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: "Send", occurrence: 2 }),
+      {}
+    )
+    await tool.execute({ query: "Send", state }, { config: {} })
+    expect(mockedAutomation.clickText.mock.lastCall?.[0]).not.toHaveProperty("occurrence")
+  })
+
+  it("hands the refusal of a repeated text to the model unchanged", async () => {
+    const tool = await getTool("click_text")
+    const refusal = new Error('2 blocks read "Send"')
+    mockedAutomation.clickText.mockRejectedValueOnce(refusal)
+    await expect(
+      tool.execute({ query: "Send", state: buildRevision() }, { config: {} })
+    ).rejects.toBe(refusal)
+  })
+})
+
+describe("perform_action under a stopped run", () => {
+  it("hands the run's own signal to the desktop action", async () => {
+    const tool = await getTool("perform_action")
+    const { signal } = new AbortController()
+    const request = { action: { kind: "click" } }
+    await tool.execute({ request }, { config: {}, sessionId: "chat", signal })
+    expect(mockedAutomation.performAction).toHaveBeenLastCalledWith(request, {
+      sessionId: "chat",
+      signal,
+    })
+  })
+
+  it("starts no desktop action once the run was stopped", async () => {
+    const tool = await getTool("perform_action")
+    mockedAutomation.performAction.mockClear()
+    await expect(
+      tool.execute({ request: {} }, { config: {}, signal: AbortSignal.abort() })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockedAutomation.performAction).not.toHaveBeenCalled()
+  })
+})
