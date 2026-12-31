@@ -1014,8 +1014,9 @@ describe("browser-tools plugin", () => {
     expect(providers).toHaveLength(1)
     const text = providers[0].provide()
     expect(text).toMatch(/browser_snapshot/)
-    expect(text).toMatch(/RemoteChromiumEngine/)
-    expect(text).toMatch(/local Chromium/)
+    // Which backend does what is said once, by the tools themselves.
+    expect(text).toMatch(/browser_open lists the backends/)
+    expect(text).not.toMatch(/Chromium|engines/)
     expect(text).toMatch(/browser_fill_credential/)
     expect(text).toMatch(/human must take control/i)
     await expect(definition.deactivate!({} as never)).resolves.toBeUndefined()
@@ -1855,4 +1856,62 @@ it("keeps a cold remote approval refusal from being retried by navigation", asyn
   expect(result).toMatchObject({ ok: false, code: "approval_denied" })
   expect(engine.getPage).toHaveBeenCalledTimes(1)
   expect(engine.navigate).not.toHaveBeenCalled()
+})
+
+describe("results say what happened", () => {
+  const text = (result: unknown) =>
+    JSON.parse((result as { content: { text: string }[] }).content[0]!.text)
+
+  it("reports the marks and the cut the engine reports, not the ones asked for", async () => {
+    const tools = await collectTools()
+    const shot = { bytes: "AAAA", width: 10, height: 10, capturedAt: 0 }
+    engine.screenshot.mockResolvedValueOnce({
+      ...shot,
+      annotated: true,
+      markCount: 4,
+      generation: 2,
+    } as never)
+    expect(text(await tools.browser_screenshot({ annotate: true }))).toMatchObject({
+      annotated: true,
+      markCount: 4,
+      generation: 2,
+    })
+    // An engine that does not know `annotate` answers a plain picture.
+    engine.screenshot.mockResolvedValueOnce(shot)
+    expect(text(await tools.browser_screenshot({ annotate: true }))).toMatchObject({
+      annotated: false,
+    })
+    engine.screenshot.mockResolvedValueOnce({ ...shot, truncated: true } as never)
+    const long = text(await tools.browser_screenshot({ scope: "fullPage" }))
+    expect(long).toMatchObject({ scope: "fullPage", truncated: true })
+    expect(long).not.toHaveProperty("annotated")
+  })
+
+  it("does not call it done while cookies or tabs are left", async () => {
+    const tools = await collectTools()
+    engine.clearCookies.mockResolvedValueOnce({ removed: 2, kept: 1 } as never)
+    expect(await tools.browser_cookies({ action: "clear", domain: "a.test" })).toEqual({
+      ok: false,
+      removed: 2,
+      kept: 1,
+    })
+    engine.finalizeTabs.mockResolvedValueOnce({ closed: 1, stillOpen: ["7"] } as never)
+    expect(await tools.browser_tabs_finalize({})).toEqual({
+      ok: false,
+      closed: 1,
+      stillOpen: ["7"],
+    })
+  })
+
+  it("passes on whether each request rule is in effect", async () => {
+    const tools = await collectTools()
+    const rules = [{ id: "r1", match: "/api", action: "fail", state: "permission_required" }]
+    engine.networkRules.mockResolvedValueOnce({ rules, notice: "1 of 1 rules" } as never)
+    expect(
+      await tools.browser_network_rules({
+        action: "set",
+        rules: [{ match: "/api", action: "fail" }],
+      })
+    ).toEqual({ ok: true, rules, notice: "1 of 1 rules" })
+  })
 })
