@@ -772,6 +772,13 @@ function pullRequestBody(env: DeliveryEnv, delivery: Delivery): string {
   return lines.join("\n").slice(0, 10_000)
 }
 
+/**
+ * How often GitHub may report another head for the published branch before a
+ * person is asked. The Host already waits for GitHub to catch up inside one
+ * publish, so a mismatch that outlasts this many is not a delay.
+ */
+export const MAX_PUBLISH_MISMATCHES = 5
+
 const publish: Stage = async (env, delivery) => {
   const { ctx } = env
   const changesetId = delivery.changeset?.id
@@ -841,6 +848,7 @@ const publish: Stage = async (env, delivery) => {
     await record(env, delivery, "published", pr.headSha, { url: pr.url, number: pr.number })
     return proceed(env, delivery, {
       stage: "accept",
+      publishMismatches: undefined,
       pullRequest: {
         url: pr.url,
         number: pr.number,
@@ -863,8 +871,20 @@ const publish: Stage = async (env, delivery) => {
       return proceed(env, delivery, { stage: "verify" })
     case "not_approved":
       return proceed(env, delivery, { publishApproval: { headSha: changeset.headSha } })
-    case "head_mismatch":
-      return waitFor(env, delivery, { kind: "publish-retry", reason: "head_mismatch" })
+    case "head_mismatch": {
+      const mismatches = (delivery.publishMismatches ?? 0) + 1
+      if (mismatches >= MAX_PUBLISH_MISMATCHES) {
+        return recover(env, delivery, "publish-head_mismatch", "", (next) =>
+          proceed(env, next, { publishMismatches: undefined })
+        )
+      }
+      return waitFor(
+        env,
+        delivery,
+        { kind: "publish-retry", reason: "head_mismatch" },
+        { publishMismatches: mismatches }
+      )
+    }
     case "not_found":
     case "terminal":
       return endDelivery(env, delivery, "failed", `publish-${published.reason}`)
@@ -902,6 +922,18 @@ async function takeRenewal(env: DeliveryEnv, delivery: Delivery): Promise<StageR
   })
 }
 
+/**
+ * The accepted pull request as GitHub has it now. A delivery that waits for its
+ * merge anyway waits out a read that failed (`null`); one about to complete on
+ * the answer does not.
+ */
+async function readPullRequest(env: DeliveryEnv, delivery: Delivery, changesetId: string) {
+  const { changesets } = env.ctx
+  if (!changesets.verifyPullRequest) return null
+  const read = changesets.verifyPullRequest(changesetId)
+  return delivery.profile === "merged" ? read.catch(() => null) : read
+}
+
 const accept: Stage = async (env, delivery) => {
   const { ctx } = env
   const changesetId = delivery.changeset?.id
@@ -922,30 +954,6 @@ const accept: Stage = async (env, delivery) => {
     // Once merged, only the completion still asks whether the acceptance counts.
     const renewed = changeset.state === "merged" ? null : await takeRenewal(env, delivery)
     if (renewed) return renewed
-    if (delivery.profile === "pr-reviewed") {
-      if (ctx.changesets.verifyPullRequest) {
-        const verified = await ctx.changesets.verifyPullRequest(changeset.id)
-        if (verified.outcome === "invalid") {
-          await record(env, delivery, "pr-invalid", `${pullRequest.number}:${verified.reason}`, {
-            reason: verified.reason,
-          })
-          if (verified.reason === "closed") {
-            return recover(env, delivery, "pr-closed", "", (next) =>
-              proceed(env, next, { stage: "publish", acceptance: undefined })
-            )
-          }
-          await record(env, delivery, "acceptance-void", delivery.acceptance.decisionId)
-          return proceed(env, delivery, { stage: "publish", acceptance: undefined })
-        }
-        if (verified.outcome === "refused") {
-          return recover(env, delivery, `pr-${verified.reason}`, "", (next) => proceed(env, next))
-        }
-      }
-      return proceed(env, delivery, {
-        stage: "complete",
-        receipt: { kind: "delivery-acceptance", ref: delivery.acceptance.decisionId },
-      })
-    }
     const merge = pullRequest.merge
     if (changeset.state === "merged" && merge) {
       await record(env, delivery, "merged", merge.mergeSha, { by: merge.mergedBy })
@@ -955,29 +963,56 @@ const accept: Stage = async (env, delivery) => {
         changeset: { id: changeset.id, headSha: changeset.headSha, state: changeset.state },
       })
     }
-    if (ctx.changesets.verifyPullRequest) {
-      const verified = await ctx.changesets.verifyPullRequest(changeset.id).catch(() => null)
-      if (verified?.outcome === "valid" && verified.state === "merged") {
-        const reconciled = await ctx.changesets.merge({
-          changesetId: changeset.id,
-          rootId: delivery.rootId,
-          decisionId: delivery.acceptance.decisionId,
+    // Both profiles rest on the pull request a person accepted: one that was
+    // closed or moved on GitHub will never be merged, or reviewed, as it was.
+    const verified = await readPullRequest(env, delivery, changeset.id)
+    if (verified?.outcome === "invalid") {
+      await record(env, delivery, "pr-invalid", `${pullRequest.number}:${verified.reason}`, {
+        reason: verified.reason,
+      })
+      if (verified.reason === "closed") {
+        return recover(env, delivery, "pr-closed", "", (next) =>
+          proceed(env, next, { stage: "publish", acceptance: undefined })
+        )
+      }
+      await record(env, delivery, "acceptance-void", delivery.acceptance.decisionId)
+      return proceed(env, delivery, { stage: "publish", acceptance: undefined })
+    }
+    if (verified?.outcome === "refused") {
+      return recover(env, delivery, `pr-${verified.reason}`, "", (next) => proceed(env, next))
+    }
+    if (delivery.profile === "pr-reviewed") {
+      return proceed(env, delivery, {
+        stage: "complete",
+        receipt: { kind: "delivery-acceptance", ref: delivery.acceptance.decisionId },
+      })
+    }
+    if (verified?.state === "merged") {
+      const reconciled = await ctx.changesets.merge({
+        changesetId: changeset.id,
+        rootId: delivery.rootId,
+        decisionId: delivery.acceptance.decisionId,
+      })
+      if (reconciled.outcome === "merged") {
+        const mergedMeta = reconciled.changeset.pullRequest?.merge
+        await record(env, delivery, "merged", mergedMeta?.mergeSha ?? verified.mergeSha ?? "", {
+          by: mergedMeta?.mergedBy ?? "",
         })
-        if (reconciled.outcome === "merged") {
-          const mergedMeta = reconciled.changeset.pullRequest?.merge
-          await record(env, delivery, "merged", mergedMeta?.mergeSha ?? verified.mergeSha ?? "", {
-            by: mergedMeta?.mergedBy ?? "",
-          })
-          return proceed(env, delivery, {
-            stage: "complete",
-            receipt: reconciled.receipt,
-            changeset: {
-              id: reconciled.changeset.id,
-              headSha: reconciled.changeset.headSha,
-              state: reconciled.changeset.state,
-            },
-          })
-        }
+        return proceed(env, delivery, {
+          stage: "complete",
+          receipt: reconciled.receipt,
+          changeset: {
+            id: reconciled.changeset.id,
+            headSha: reconciled.changeset.headSha,
+            state: reconciled.changeset.state,
+          },
+        })
+      }
+      // `not_accepted`: the person was asked again and has not answered yet.
+      if (reconciled.outcome === "refused" && reconciled.reason !== "not_accepted") {
+        return recover(env, delivery, `merge-${reconciled.reason}`, "", (next) =>
+          proceed(env, next)
+        )
       }
     }
     return waitFor(env, delivery, { kind: "merge", changesetId: changeset.id })

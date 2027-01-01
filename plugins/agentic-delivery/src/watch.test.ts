@@ -78,6 +78,7 @@ it("wakes on a settled engine run, a resumed root or project, a merge, and a ret
   ).toBe("project:77")
 
   await host.context.changesets.capture({ rootId: delivery.rootId, title: "t" })
+  await host.context.changesets.publish({ changesetId: "cs-1" })
   const merging = {
     ...at({ kind: "merge", changesetId: "cs-1", since: 0 }),
     acceptance: { decisionId: "x", headSha: "head-1", at: 0 },
@@ -97,7 +98,6 @@ it("wakes on a settled engine run, a resumed root or project, a merge, and a ret
     Object.assign(accepted, { renewal: { decisionId: "dd-r", status } })
     expect(await wakeReason(env, renewed)).toBe(reason)
   }
-  await host.context.changesets.publish({ changesetId: "cs-1" })
   await host.context.changesets.merge({ changesetId: "cs-1", rootId: delivery.rootId })
   expect(await wakeReason(env, merging)).toBe("merged:cs-1")
 
@@ -120,6 +120,29 @@ it("wakes on a settled engine run, a resumed root or project, a merge, and a ret
       acceptance: { decisionId: "x", headSha: cs2.headSha, at: 0 },
     })
   ).toBe(`remote-merged:${cs2.id}:remote-sha`)
+  // Closed, moved or unreadable: it will not be merged as it was accepted.
+  for (const answer of [
+    { outcome: "invalid", reason: "closed" },
+    { outcome: "invalid", reason: "head_moved" },
+    { outcome: "refused", reason: "no_credentials" },
+  ] as const) {
+    host.context.changesets.verifyPullRequest = async () => answer
+    expect(
+      await wakeReason(env, {
+        ...at({ kind: "merge", changesetId: cs2.id, since: 0 }),
+        acceptance: { decisionId: "x", headSha: cs2.headSha, at: 0 },
+      })
+    ).toBe(`pr-${answer.outcome}:${cs2.id}:${answer.reason}`)
+  }
+  host.context.changesets.verifyPullRequest = async () => {
+    throw new Error("offline")
+  }
+  expect(
+    await wakeReason(env, {
+      ...at({ kind: "merge", changesetId: cs2.id, since: 0 }),
+      acceptance: { decisionId: "x", headSha: cs2.headSha, at: 0 },
+    })
+  ).toBeNull()
   host.context.changesets.verifyPullRequest = origVerify
 })
 

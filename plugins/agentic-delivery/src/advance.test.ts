@@ -2,6 +2,7 @@ import { advanceDelivery } from "./advance"
 import { createFakeHost, type FakeHost } from "./delivery.test-helpers"
 import { startDelivery } from "./intake"
 import type { Delivery } from "./records"
+import { MAX_PUBLISH_MISMATCHES } from "./stages"
 
 async function started(host: FakeHost, runId = "bot-run-1") {
   const { run } = host.botRun(runId)
@@ -383,6 +384,112 @@ describe("acceptance", () => {
       status: "completed",
       receipt: { kind: "pull-request-merge", ref: "cs-1/m1" },
     })
+  })
+
+  describe("when the accepted pull request changes on GitHub under the merged profile", () => {
+    async function merging() {
+      const host = createFakeHost({ config: { profile: "merged" } })
+      const waiting = await toAcceptance(host)
+      host.answer(keyOf(host, "acceptance"), "approve")
+      const { delivery } = await pass(host, waiting, "r4")
+      expect(delivery.wait).toMatchObject({ kind: "merge" })
+      return { host, delivery }
+    }
+
+    it("asks a person once it was closed, and publishes again on their word", async () => {
+      const { host, delivery } = await merging()
+      const real = host.context.changesets.verifyPullRequest!
+      host.context.changesets.verifyPullRequest = async () => ({
+        outcome: "invalid",
+        reason: "closed",
+      })
+      const { delivery: asked } = await pass(host, delivery, "r5")
+      expect(asked).toMatchObject({ stage: "accept", wait: { kind: "decision" } })
+      expect(host.pending()).toEqual([expect.objectContaining({ kind: "recovery" })])
+
+      host.context.changesets.verifyPullRequest = real
+      host.answer(keyOf(host, "recovery"), "approve")
+      // The answer was about the closed one; the next read is of the new one.
+      let first = true
+      host.context.changesets.verifyPullRequest = async (id) => {
+        if (!first) return real(id)
+        first = false
+        return { outcome: "invalid", reason: "closed" }
+      }
+      const { delivery: again } = await pass(host, delivery, "r6")
+      expect(host.calls.filter((call) => call.startsWith("publish"))).toHaveLength(2)
+      expect(again).toMatchObject({ stage: "accept", wait: { kind: "decision" } })
+      expect(again.acceptance).toBeUndefined()
+    })
+
+    it("never publishes over somebody else's commit, and says so", async () => {
+      const { host, delivery } = await merging()
+      host.context.changesets.verifyPullRequest = async () => ({
+        outcome: "invalid",
+        reason: "head_moved",
+      })
+      host.context.changesets.publish = async () =>
+        ({ outcome: "refused", reason: "head_moved" }) as never
+      const { delivery: asked } = await pass(host, delivery, "r5")
+      expect(asked).toMatchObject({ stage: "publish", wait: { kind: "decision" } })
+      expect(asked.acceptance).toBeUndefined()
+      expect(host.pending()[0]!.title).toContain("somebody else pushed to the published branch")
+    })
+
+    it("asks a person when it landed somewhere else, instead of trying forever", async () => {
+      const { host, delivery } = await merging()
+      host.context.changesets.verifyPullRequest = async () => ({
+        outcome: "valid",
+        state: "merged",
+        mergeSha: "m",
+      })
+      host.context.changesets.merge = async () =>
+        ({ outcome: "refused", reason: "merged_elsewhere" }) as never
+      const { delivery: asked } = await pass(host, delivery, "r5")
+      expect(asked.wait).toMatchObject({ kind: "decision", decisionKind: "recovery" })
+      expect(host.pending()[0]!.title).toContain("merged into another branch")
+    })
+
+    it("keeps waiting when GitHub could not be read", async () => {
+      const { host, delivery } = await merging()
+      host.context.changesets.verifyPullRequest = async () => {
+        throw new Error("offline")
+      }
+      const { delivery: after } = await pass(host, delivery, "r5")
+      expect(after.wait).toMatchObject({ kind: "merge" })
+      expect(after.acceptance).toEqual(delivery.acceptance)
+    })
+  })
+
+  it("stops retrying a publish GitHub keeps answering with another head", async () => {
+    const host = createFakeHost()
+    const waiting = await toAcceptance(host)
+    host.answer(keyOf(host, "acceptance"), "approve")
+    const real = host.context.changesets.publish
+    const publishes = jest.fn(
+      async () => ({ outcome: "refused", reason: "head_mismatch" }) as never
+    )
+    host.context.changesets.publish = publishes
+    host.context.changesets.verifyPullRequest = async () => ({
+      outcome: "invalid",
+      reason: "head_moved",
+    })
+    let current = waiting
+    for (let tries = 1; tries < MAX_PUBLISH_MISMATCHES; tries += 1) {
+      current = (await pass(host, current, `m${tries}`)).delivery
+      expect(current.wait).toMatchObject({ kind: "publish-retry", reason: "head_mismatch" })
+    }
+    current = (await pass(host, current, "last")).delivery
+    expect(current.wait).toMatchObject({ kind: "decision", decisionKind: "recovery" })
+    expect(publishes).toHaveBeenCalledTimes(MAX_PUBLISH_MISMATCHES)
+
+    host.answer(keyOf(host, "recovery"), "approve")
+    current = (await pass(host, current, "again")).delivery
+    expect(current.wait).toMatchObject({ kind: "publish-retry" })
+    host.context.changesets.publish = real
+    current = (await pass(host, current, "ok")).delivery
+    expect(current).toMatchObject({ stage: "accept" })
+    expect(current.publishMismatches).toBeUndefined()
   })
 
   describe("when the Host asked again after a new opinion", () => {

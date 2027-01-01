@@ -24,7 +24,7 @@ Every decision is asked on the delivery's root and answered by a person: from th
 - **Start a delivery** (manual): name the issue; optionally the completion profile.
 - **Advance a delivery** (manual): queued by the Bot when something a delivery waits on changed; press it to retry a delivery by hand.
 - **Decision answered** (event): resumes a delivery whose answer arrived while nothing was waiting.
-- **Watch deliveries** (poll): wakes deliveries whose engine run finished, whose root or project was resumed, or whose pull request was merged.
+- **Watch deliveries** (poll): wakes deliveries whose engine run finished, whose root or project was resumed, or whose pull request was merged, closed or moved on GitHub.
 
 ## Settings
 

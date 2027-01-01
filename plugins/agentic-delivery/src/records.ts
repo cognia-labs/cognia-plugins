@@ -149,6 +149,8 @@ export interface Delivery {
   changeset?: { id: string; headSha: string; state: string }
   /** The head a person must approve before it is published (the review asked for it). */
   publishApproval?: { headSha: string; decisionId?: string }
+  /** Publishes in a row that GitHub answered with another head. */
+  publishMismatches?: number
   pullRequest?: { url: string; number: number; headSha: string; repository: string }
   acceptance?: { decisionId: string; headSha: string; at: number }
   receipt?: { kind: string; ref: string }

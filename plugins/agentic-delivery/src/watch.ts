@@ -131,12 +131,16 @@ export async function wakeReason(env: DeliveryEnv, delivery: Delivery): Promise<
       if (renewal?.status === "denied" || renewal?.status === "expired") {
         return `renewed:${renewal.decisionId}:${renewal.status}`
       }
-      // If GitHub merged the PR but recording the local receipt failed, wake
-      // advance so it can reconcile the remote merge into a local receipt.
+      // GitHub decides the rest: merged without a local receipt is reconciled,
+      // and a pull request that was closed, moved or cannot be read any more
+      // would otherwise be waited on forever.
       if (ctx.changesets.verifyPullRequest) {
         const verified = await ctx.changesets.verifyPullRequest(wait.changesetId).catch(() => null)
         if (verified?.outcome === "valid" && verified.state === "merged") {
           return `remote-merged:${wait.changesetId}:${verified.mergeSha ?? "done"}`
+        }
+        if (verified && verified.outcome !== "valid") {
+          return `pr-${verified.outcome}:${wait.changesetId}:${verified.reason}`
         }
       }
       return null
