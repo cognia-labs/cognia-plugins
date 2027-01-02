@@ -55,6 +55,20 @@ describe("resolveStore", () => {
     expect(resolved.workflowId).toBe("wf_only")
   })
 
+  it("uses the editor's validated proposal action for individual node edits", () => {
+    const editor = createEditorStore(workflow("wf_a"))
+    registerEditorStore("wf_a", editor)
+    const { store } = resolveStore({})
+    store.applyProposalOps([
+      { type: "add_node", nodeId: "model", kind: "ai.browserModel", position: { x: 0, y: 0 } },
+    ])
+    store.applyProposalOps([{ type: "configure_node", nodeId: "model", patch: { locked: true } }])
+    expect(editor.getState().nodes[0]).toMatchObject({
+      draggable: false,
+      data: { params: { operation: "infer" } },
+    })
+  })
+
   it("throws not-open when no editor is registered", () => {
     expect(() => resolveStore({ workflowId: "wf_missing" })).toThrow(EditorNotOpenError)
   })

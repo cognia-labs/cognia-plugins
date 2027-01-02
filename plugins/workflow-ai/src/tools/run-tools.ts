@@ -20,7 +20,7 @@
  */
 
 import { definePluginTool, type PluginToolRegistration } from "@cognia/plugin-sdk"
-import type { PluginContext, TriggerEvent } from "@cognia/plugin-sdk"
+import type { PluginContext, TriggerEvent, VisualWorkflow } from "@cognia/plugin-sdk"
 import { formatToolError, getWorkflowApi, resolveStore } from "../store-bridge"
 
 type RunWorkflow = PluginContext["workflow"]["runWorkflow"]
@@ -87,6 +87,36 @@ async function runCancellable(
  */
 export const WORKFLOW_RUN_TIMEOUT_MS = 600_000
 
+function checkApprovalWait(workflow: VisualWorkflow, startStepId?: string) {
+  const reachable = new Set<string>()
+  if (startStepId) {
+    const outgoing = new Map<string, string[]>()
+    for (const edge of workflow.edges) {
+      const targets = outgoing.get(edge.source) ?? []
+      targets.push(edge.target)
+      outgoing.set(edge.source, targets)
+    }
+    reachable.add(startStepId)
+    for (const source of reachable) {
+      for (const to of outgoing.get(source) ?? []) reachable.add(to)
+    }
+  }
+  const approval = workflow.nodes.find((node) => {
+    if (node.type !== "action.approval.request" || node.data?.disabled) return false
+    if (startStepId && !reachable.has(node.id)) return false
+    const wait = node.data?.params?.timeoutMs
+    return typeof wait !== "number" || wait <= 0 || wait >= WORKFLOW_RUN_TIMEOUT_MS
+  })
+  if (approval)
+    return {
+      ok: false,
+      error: {
+        code: "workflow-editor-required",
+        message: `Approval "${approval.id}" can outlast the 10-minute tool limit. Start this run in the workflow editor so it can wait for a decision.`,
+      },
+    }
+}
+
 export function buildRunTools(): PluginToolRegistration[] {
   return [
     definePluginTool({
@@ -95,7 +125,7 @@ export function buildRunTools(): PluginToolRegistration[] {
         name: "wf_run_workflow",
         timeoutMs: WORKFLOW_RUN_TIMEOUT_MS,
         description:
-          "Execute the entire workflow from its manual trigger right now. Requires user approval. Returns the runId, final status (succeeded / failed / cancelled), and final error (if failed). Validation errors short-circuit before any node runs. Pass an optional payload to populate $trigger.payload for the run. ALWAYS fill `workflowName` and `entrySummary` so the approval dialog can show the user what they are about to run.",
+          "Execute the entire workflow from its manual trigger right now. Requires user approval. Run workflows with long approval waits from the workflow editor. Returns the runId, final status (succeeded / failed / cancelled), and final error (if failed). Validation errors short-circuit before any node runs. Pass an optional payload to populate $trigger.payload for the run. ALWAYS fill `workflowName` and `entrySummary` so the approval dialog can show the user what they are about to run.",
         category: "workflow",
         requiresApproval: true,
         parametersSchema: {
@@ -127,6 +157,8 @@ export function buildRunTools(): PluginToolRegistration[] {
           const { workflowId, editor } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
+          const blocked = checkApprovalWait(editor.workflow)
+          if (blocked) return blocked
           const result = await runCancellable(
             { workflow: editor.workflow, trigger: pickTrigger(workflowId, args.payload) },
             context.signal
@@ -150,7 +182,7 @@ export function buildRunTools(): PluginToolRegistration[] {
         name: "wf_run_from_step",
         timeoutMs: WORKFLOW_RUN_TIMEOUT_MS,
         description:
-          "Execute the workflow starting from a specific step id. Every node strictly upstream of `stepId` is marked skipped. Useful for re-running just a failing branch. Requires user approval.",
+          "Execute the workflow starting from a specific step id. Every node strictly upstream of `stepId` is marked skipped. Useful for re-running just a failing branch. Requires user approval. Use the workflow editor for long approval waits.",
         category: "workflow",
         requiresApproval: true,
         parametersSchema: {
@@ -172,6 +204,8 @@ export function buildRunTools(): PluginToolRegistration[] {
           if (!editor.workflow.nodes.some((n) => n.id === stepId)) {
             return { ok: false, error: { code: "node-not-found", message: `No node "${stepId}".` } }
           }
+          const blocked = checkApprovalWait(editor.workflow, stepId)
+          if (blocked) return blocked
           const result = await runCancellable(
             {
               workflow: editor.workflow,

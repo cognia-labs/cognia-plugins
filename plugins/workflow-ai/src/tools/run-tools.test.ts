@@ -67,6 +67,62 @@ beforeEach(() => {
 })
 
 describe("wf_run_workflow + wf_cancel_run", () => {
+  it.each(["wf_run_workflow", "wf_run_from_step"])(
+    "routes long approvals to the editor before %s can run",
+    async (name) => {
+      const model = workflow("long")
+      model.settings.timeoutMs = 86400000
+      model.nodes = [
+        {
+          id: "approve",
+          type: "action.approval.request",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Review", params: { timeoutMs: 3600000 } },
+        },
+      ]
+      registerEditorStore("long", createEditorStore(model))
+      const result = await findTool(buildRunTools(), name).execute(
+        { workflowId: "long", stepId: "approve" },
+        EMPTY_CTX
+      )
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "workflow-editor-required", message: expect.stringMatching(/editor/i) },
+      })
+      expect(runWorkflowMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("permits a short run from a step downstream of an earlier long approval", async () => {
+    const model = workflow("rerun")
+    model.nodes = [
+      {
+        id: "approve",
+        type: "action.approval.request",
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "Review", params: { timeoutMs: 3600000 } },
+      },
+      {
+        id: "end",
+        type: "flow.set",
+        typeVersion: 1,
+        position: { x: 100, y: 0 },
+        data: { label: "End", params: {} },
+      },
+    ]
+    model.edges = [{ id: "edge", source: "approve", target: "end" }]
+    registerEditorStore("rerun", createEditorStore(model))
+    runWorkflowMock.mockResolvedValueOnce({ runId: "short", status: "succeeded" })
+    const result = await findTool(buildRunTools(), "wf_run_from_step").execute(
+      { workflowId: "rerun", stepId: "end" },
+      EMPTY_CTX
+    )
+    expect(result).toMatchObject({ ok: true, status: "succeeded" })
+    expect(runWorkflowMock).toHaveBeenCalledTimes(1)
+  })
+
   it("mints the run id up front and passes it to the orchestrator", async () => {
     runWorkflowMock.mockImplementation(async (input: { runId?: string }) => ({
       runId: input.runId,

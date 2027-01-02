@@ -16,7 +16,7 @@
  * undoable actions so manual edits and AI edits share one history stack.
  */
 
-import type { PluginContext, WorkflowNodeData, WorkflowNodeKind } from "@cognia/plugin-sdk"
+import type { PluginContext } from "@cognia/plugin-sdk"
 import type {
   PluginWorkflowEditorSnapshot,
   PluginWorkflowEditorMutationResult,
@@ -51,11 +51,6 @@ type EditorSnapshot = PluginWorkflowEditorSnapshot
  */
 interface EditorStoreFacade {
   getState(): EditorSnapshot
-  addNode(
-    kind: WorkflowNodeKind,
-    position: { x: number; y: number },
-    overrides?: Partial<WorkflowNodeData>
-  ): string
   removeNodes(ids: string[]): void
   removeEdges(ids: string[]): void
   connect(input: {
@@ -65,10 +60,6 @@ interface EditorStoreFacade {
     targetHandle?: string
   }): string | null
   updateEdgeData(id: string, patch: Record<string, unknown>): boolean
-  updateNodeData(id: string, patch: Partial<WorkflowNodeData>): void
-  revalidateNode(
-    id: string
-  ): Extract<PluginWorkflowEditorMutationResult, { kind: "revalidate-node" }>["validation"]
   applyProposalOps(
     ops: ReadonlyArray<ProposalOp>
   ): Extract<PluginWorkflowEditorMutationResult, { kind: "apply-proposal" }>
@@ -95,9 +86,6 @@ function editorStore(workflowId: string): EditorStoreFacade {
       if (!resolved.ok) throw new EditorNotOpenError({ kind: "not-open", requestedId: workflowId })
       return resolved.editor
     },
-    addNode: (kind, position, overrides) =>
-      mutation(workflowId, { kind: "add-node", nodeKind: kind, position, overrides }, "add-node")
-        .nodeId,
     removeNodes: (ids) => {
       mutation(workflowId, { kind: "remove-nodes", ids }, "remove-nodes")
     },
@@ -107,11 +95,6 @@ function editorStore(workflowId: string): EditorStoreFacade {
     connect: (input) => mutation(workflowId, { kind: "connect", ...input }, "connect").edgeId,
     updateEdgeData: (id, patch) =>
       mutation(workflowId, { kind: "update-edge", id, patch }, "update-edge").updated,
-    updateNodeData: (id, patch) => {
-      mutation(workflowId, { kind: "update-node", id, patch }, "update-node")
-    },
-    revalidateNode: (id) =>
-      mutation(workflowId, { kind: "revalidate-node", id }, "revalidate-node").validation,
     applyProposalOps: (ops) =>
       mutation(workflowId, { kind: "apply-proposal", ops }, "apply-proposal"),
     groupSelected: (ids) =>

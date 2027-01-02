@@ -1,8 +1,7 @@
 /**
  * Workflow-AI plugin — graph mutation tools (Phase C, L2 tier).
  *
- * Every write goes through an existing store action (`addNode`,
- * `removeNodes`, `connect`, `removeEdges`, `updateNodeData`) so AI
+ * Every write goes through the editor store so AI
  * edits and manual edits share one zundo history stack — Ctrl+Z
  * reverses AI work identically to typed-in changes.
  *
@@ -21,7 +20,6 @@
 
 import { definePluginTool, type PluginToolRegistration } from "@cognia/plugin-sdk"
 import { formatToolError, resolveStore } from "../store-bridge"
-import type { WorkflowNodeKind } from "@cognia/plugin-sdk"
 import type { ProposalOp } from "@cognia/plugin-sdk/api/workflow-editor"
 import { coerceProposalOp, KNOWN_PROPOSAL_OP_TYPES } from "@cognia/plugin-sdk/api/workflow-editor"
 import { nanoid } from "nanoid"
@@ -38,8 +36,19 @@ const POSITION_SCHEMA = {
   properties: { x: { type: "number" }, y: { type: "number" } },
 } as const
 
-function markAuthoredByAi(patch: Record<string, unknown>): Record<string, unknown> {
-  return { ...patch, authoredBy: "ai" }
+function authoringOp(raw: unknown, index: number) {
+  const op = coerceProposalOp(raw, index)
+  if (typeof op === "string") return op
+  if (op.type === "configure_node") op.patch = { ...op.patch, authoredBy: "ai" }
+  if (op.type === "add_node") op.data = { ...op.data, authoredBy: "ai" }
+  return op
+}
+
+function applyNodeEdit(store: ReturnType<typeof resolveStore>["store"], raw: unknown) {
+  const op = authoringOp(raw, 0)
+  if (typeof op === "string") return { ok: false, error: { code: "invalid-op", message: op } }
+  const { firstError } = store.applyProposalOps([op])
+  if (firstError) return { ok: false, error: { code: "op-failed", message: firstError } }
 }
 
 export function buildMutateTools(): PluginToolRegistration[] {
@@ -77,13 +86,15 @@ export function buildMutateTools(): PluginToolRegistration[] {
           const { workflowId, store } = resolveStore({
             workflowId: args.workflowId as string | undefined,
           })
-          const pos = args.position as { x: number; y: number }
-          const data = (args.data as Record<string, unknown> | undefined) ?? {}
-          const id = store.addNode(args.kind as WorkflowNodeKind, pos, markAuthoredByAi(data))
-          // Run validation so the inspector / corner badge updates
-          // immediately — matches the post-edit UX of manual changes.
-          store.revalidateNode(id)
-          return { ok: true, workflowId, nodeId: id }
+          const nodeId = `n_${nanoid(8)}`
+          const error = applyNodeEdit(store, {
+            type: "add_node",
+            nodeId,
+            kind: args.kind,
+            position: args.position,
+            data: args.data,
+          })
+          return error ?? { ok: true, workflowId, nodeId }
         } catch (err) {
           return formatToolError(err)
         }
@@ -241,10 +252,13 @@ export function buildMutateTools(): PluginToolRegistration[] {
               error: { code: "node-not-found", message: `Node "${nodeId}" does not exist.` },
             }
           }
-          const patch = (args.patch as Record<string, unknown>) ?? {}
-          store.updateNodeData(nodeId, markAuthoredByAi(patch))
-          const result = store.revalidateNode(nodeId)
-          return { ok: true, workflowId, hasErrors: result.hasErrors }
+          const error = applyNodeEdit(store, { type: "configure_node", nodeId, patch: args.patch })
+          if (error) return error
+          return {
+            ok: true,
+            workflowId,
+            hasErrors: Boolean(store.getState().validationByStepId[nodeId]),
+          }
         } catch (err) {
           return formatToolError(err)
         }
@@ -280,7 +294,7 @@ export function buildMutateTools(): PluginToolRegistration[] {
           const results: Array<Record<string, unknown>> = []
           for (let i = 0; i < ops.length; i++) {
             const op = ops[i]
-            const type = String(op.type ?? "")
+            const type = String(op?.type ?? "")
             if (!KNOWN_PROPOSAL_OP_TYPES.has(type)) {
               return {
                 ok: false,
@@ -298,7 +312,6 @@ export function buildMutateTools(): PluginToolRegistration[] {
                       typeof op.nodeId === "string" && op.nodeId.length > 0
                         ? op.nodeId
                         : `n_${nanoid(8)}`,
-                    data: markAuthoredByAi((op.data as Record<string, unknown> | undefined) ?? {}),
                   }
                 : type === "connect_edge"
                   ? {
@@ -308,15 +321,8 @@ export function buildMutateTools(): PluginToolRegistration[] {
                           ? op.edgeId
                           : `e_${nanoid(8)}`,
                     }
-                  : type === "configure_node"
-                    ? {
-                        ...op,
-                        patch: markAuthoredByAi(
-                          (op.patch as Record<string, unknown> | undefined) ?? {}
-                        ),
-                      }
-                    : op
-            const coerced = coerceProposalOp(raw, i)
+                  : op
+            const coerced = authoringOp(raw, i)
             if (typeof coerced === "string") {
               return {
                 ok: false,
@@ -345,13 +351,13 @@ export function buildMutateTools(): PluginToolRegistration[] {
           }
           const applied = store.applyProposalOps(proposalOps)
           if (applied.firstError) {
-            const failedAt = Number(applied.firstError.match(/^op (\d+):/)?.[1] ?? 0)
+            const index = applied.firstError.match(/^op (\d+):/)?.[1]
             return {
               ok: false,
               error: { code: "op-failed", message: applied.firstError },
               workflowId,
               applied: [],
-              failedAt,
+              ...(index !== undefined ? { failedAt: Number(index) } : {}),
             }
           }
           const { validationByStepId } = store.getState()

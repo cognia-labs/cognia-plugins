@@ -224,6 +224,39 @@ describe("mutate tools", () => {
     expect(store.getState().edges.length).toBe(0)
   })
 
+  it.each([null, 42, "text", []])("rejects invalid single-operation node data %j", async (data) => {
+    const store = createEditorStore(workflow("wf_a"))
+    const nodeId = store.getState().addNode("ai.prompt", { x: 0, y: 0 })
+    registerEditorStore("wf_a", store)
+    const before = store.getState().nodes
+    const tools = buildMutateTools()
+    await expect(
+      findTool(tools, "wf_configure_node").execute({ nodeId, patch: data }, EMPTY_CTX)
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalid-op" } })
+    await expect(
+      findTool(tools, "wf_add_node").execute(
+        { kind: "flow.set", position: { x: 10, y: 0 }, data },
+        EMPTY_CTX
+      )
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalid-op" } })
+    expect(store.getState().nodes).toBe(before)
+  })
+
+  it("rejects a single node change that would invalidate an existing edge", async () => {
+    const store = createEditorStore(workflow("wf_a"))
+    const a = store.getState().addNode("trigger.manual", { x: 0, y: 0 })
+    const b = store.getState().addNode("ai.prompt", { x: 10, y: 0 })
+    store.getState().connect({ source: a, target: b })
+    registerEditorStore("wf_a", store)
+    const before = store.getState().nodes
+    const result = await findTool(buildMutateTools(), "wf_configure_node").execute(
+      { nodeId: b, patch: { kind: "trigger.manual" } },
+      EMPTY_CTX
+    )
+    expect(result).toMatchObject({ ok: false, error: { code: "op-failed" } })
+    expect(store.getState().nodes).toBe(before)
+  })
+
   it("wf_configure_node patches data and re-validates", async () => {
     const store = createEditorStore(workflow("wf_a"))
     const id = store.getState().addNode("ai.prompt", { x: 0, y: 0 })
@@ -280,6 +313,27 @@ describe("mutate tools", () => {
     // Once to resolve the editor, once for the validation after the write.
     expect(resolveEditor).toHaveBeenCalledTimes(2)
   })
+
+  it.each([null, undefined, 42, "label", []])(
+    "rejects invalid patch %j before adding AI provenance",
+    async (patch) => {
+      const store = createEditorStore(workflow("wf_a"))
+      registerEditorStore("wf_a", store)
+      const nodeId = store.getState().addNode("ai.prompt", { x: 0, y: 0 })
+      const before = store.getState().nodes
+      const result = await findTool(buildMutateTools(), "wf_batch_apply").execute(
+        {
+          ops: [
+            { type: "configure_node", nodeId, patch: { label: "first" } },
+            { type: "configure_node", nodeId, patch },
+          ],
+        },
+        EMPTY_CTX
+      )
+      expect(result).toMatchObject({ ok: false, failedAt: 1, applied: [] })
+      expect(store.getState().nodes).toBe(before)
+    }
+  )
 
   it("wf_batch_apply stops on the first failure and reports failedAt", async () => {
     const store = createEditorStore(workflow("wf_a"))
