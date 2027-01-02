@@ -23,38 +23,30 @@ export const demoBalanceAdapter = defineBalanceAdapter({
     headers: { authorization: `Bearer ${q.token}` },
   }),
   parse: (status, body, q) => {
-    if (status !== 200) {
-      return {
-        fetchedAt: Date.now(),
-        providerKey: q.providerKey,
-        accountId: q.accountId,
-        kind: "credit",
-        raw: { status },
-        error: `HTTP ${status}`,
-      }
-    }
-    let parsed: { balance?: number; currency?: string } = {}
-    try {
-      parsed = JSON.parse(body) as typeof parsed
-    } catch {
-      return {
-        fetchedAt: Date.now(),
-        providerKey: q.providerKey,
-        accountId: q.accountId,
-        kind: "credit",
-        raw: { body },
-        error: "Unparseable balance response",
-      }
-    }
-    return {
+    const base = {
       fetchedAt: Date.now(),
       providerKey: q.providerKey,
       accountId: q.accountId,
-      kind: "credit",
-      remaining: parsed.balance,
-      currency: parsed.currency,
-      unit: parsed.currency,
-      raw: parsed as Record<string, unknown>,
+      kind: "credit" as const,
     }
+    if (status !== 200) return { ...base, raw: { status }, error: `HTTP ${status}` }
+    const invalid = { ...base, raw: { status }, error: "Unparseable balance response" }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return invalid
+    }
+    if (
+      typeof parsed !== "object" ||
+      !parsed ||
+      !("balance" in parsed) ||
+      typeof parsed.balance !== "number" ||
+      !Number.isFinite(parsed.balance)
+    )
+      return invalid
+    const currency = "currency" in parsed ? parsed.currency : undefined
+    if (currency !== undefined && (typeof currency !== "string" || !currency.trim())) return invalid
+    return { ...base, remaining: parsed.balance, currency, unit: currency, raw: parsed }
   },
 })

@@ -39,3 +39,28 @@ describe("demoBalanceAdapter", () => {
     expect(snap.error).toMatch(/Unparseable/)
   })
 })
+
+it.each([
+  "null",
+  "[]",
+  "42",
+  "{}",
+  '{"balance":"8"}',
+  '{"balance":null}',
+  '{"balance":2,"currency":7}',
+  '{"balance":1e400}',
+])("classifies a malformed success response %j", (body) => {
+  const parsed = demoBalanceAdapter.parse(200, body, q)
+  expect(parsed).toMatchObject({
+    accountId: q.accountId,
+    providerKey: q.providerKey,
+    error: "Unparseable balance response",
+  })
+  expect(parsed.remaining).toBeUndefined()
+})
+it("preserves a legitimate zero balance", () => {
+  expect(demoBalanceAdapter.parse(200, '{"balance":0,"currency":"EUR"}', q)).toMatchObject({
+    remaining: 0,
+    currency: "EUR",
+  })
+})

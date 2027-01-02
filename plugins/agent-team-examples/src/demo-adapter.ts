@@ -23,16 +23,16 @@ import {
 export const DEMO_SHARED_MEMORY_ADAPTER_ID = "cognia-agent-team-examples:in-memory"
 
 export function createDemoSharedMemoryAdapter(): PluginSharedMemoryAdapterDef {
-  // teamId → key → entry
-  const store = new Map<string, Map<string, SharedMemoryEntry>>()
-
-  const teamMap = (teamId: string): Map<string, SharedMemoryEntry> => {
-    let entries = store.get(teamId)
-    if (!entries) {
-      entries = new Map()
-      store.set(teamId, entries)
+  type Row = { entry: SharedMemoryEntry; sequence: number }
+  type Team = { cursor: number; pulled: boolean; rows: Map<string, Row> }
+  const store = new Map<string, Team>()
+  function team(teamId: string): Team {
+    let state = store.get(teamId)
+    if (!state) {
+      state = { cursor: 0, pulled: false, rows: new Map() }
+      store.set(teamId, state)
     }
-    return entries
+    return state
   }
 
   return defineSharedMemoryAdapter({
@@ -42,23 +42,32 @@ export function createDemoSharedMemoryAdapter(): PluginSharedMemoryAdapterDef {
       "Example adapter: a volatile, process-local mirror that demonstrates the adapter contract. Entries are lost on reload.",
     icon: "Database",
     async write(teamId, entry) {
-      teamMap(teamId).set(entry.key, entry)
+      const state = team(teamId)
+      state.rows.set(entry.key, { entry, sequence: ++state.cursor })
     },
     async read(teamId, key) {
-      return teamMap(teamId).get(key)
+      return store.get(teamId)?.rows.get(key)?.entry
     },
-    async listChanges(teamId, sinceVersion): Promise<SharedMemoryAdapterChangeSet> {
-      const entries = Array.from(teamMap(teamId).values()).filter((e) =>
-        sinceVersion === undefined ? true : e.version > sinceVersion
-      )
-      const cursor = entries.reduce((max, e) => Math.max(max, e.version), sinceVersion ?? 0)
-      return { entries, cursor }
+    async listChanges(teamId, sinceVersion = 0): Promise<SharedMemoryAdapterChangeSet> {
+      const state = team(teamId)
+      const reset = !state.pulled || sinceVersion > state.cursor
+      state.pulled = true
+      state.cursor = Math.max(sinceVersion, state.cursor)
+      const entries = Array.from(state.rows.values())
+        .filter((row) => reset || row.sequence > sinceVersion)
+        .map((row) => row.entry)
+      return { entries, cursor: state.cursor }
     },
     async delete(teamId, key) {
-      teamMap(teamId).delete(key)
+      const state = store.get(teamId)
+      if (state?.rows.delete(key)) state.cursor++
     },
     async clear(teamId) {
-      store.delete(teamId)
+      const state = store.get(teamId)
+      if (state?.rows.size) {
+        state.rows.clear()
+        state.cursor++
+      }
     },
   })
 }
