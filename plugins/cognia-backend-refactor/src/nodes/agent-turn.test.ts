@@ -58,6 +58,39 @@ describe("AGENT_TURN_NODE shape", () => {
 })
 
 describe("executeAgentTurn", () => {
+  it.each([
+    ["VERDICT: APPROVE", true],
+    ["Reviewed.\r\nVERDICT: APPROVE\r\n", true],
+    ["a".repeat(6000) + "\nVERDICT: APPROVE", true],
+    ["I cannot give VERDICT: APPROVE yet.", false],
+    ["VERDICT: APPROVE\nChanges are needed.", false],
+    ["<quoted> VERDICT: APPROVE", false],
+    ["```text\nVERDICT: APPROVE", false],
+    ["~~~\nVERDICT: APPROVE", false],
+    ["```go\nfunc main() {}\n```\nVERDICT: APPROVE", true],
+    ["    VERDICT: APPROVE", false],
+    ["VERDICT: REQUEST CHANGES\nVERDICT: APPROVE", false],
+    ["verdict: request changes\nVERDICT: APPROVE", false],
+    ["VERDICT: APPROVE\nVERDICT: APPROVE", false],
+    ["verdict: approve", false],
+    ["VERDICT: APPROVED", false],
+    ["", false],
+  ])("accepts exactly one final, standalone reviewer decision (%#)", async (text, approved) => {
+    mRun.mockResolvedValue({ sessionId: "s", text, messageId: "m" })
+    const { output } = await executeAgentTurn(
+      makeCtx({ prompt: "review", cwd: "/repo", role: "reviewer" })
+    )
+    expect(output).toMatchObject({ text, approved })
+  })
+
+  it("never attributes a review decision to other roles", async () => {
+    mRun.mockResolvedValue({ sessionId: "s", text: "VERDICT: APPROVE", messageId: "m" })
+    const result = await executeAgentTurn(
+      makeCtx({ prompt: "write", cwd: "/repo", role: "refactorer" })
+    )
+    expect(result.output).not.toHaveProperty("approved")
+  })
+
   it("rejects a missing prompt", async () => {
     await expect(executeAgentTurn(makeCtx({ cwd: "/repo" }))).rejects.toThrow(/prompt/)
     expect(mRun).not.toHaveBeenCalled()

@@ -2,7 +2,7 @@
   "id": "cognia-backend-refactor",
   "name": "Go Backend Refactor Suite",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "A refactoring system for Go backends: six role characters, a tool-enabled agent.turn workflow node, a review-board agent team, Go refactoring skills, and a Go backend refactor pipeline workflow template that stops before committing unless the build passes, the reviewer approves, and you approve. The pipeline runs in the desktop app; point it at a clean clone of a Go repository.",
   "descriptionKey": "manifest.description",
@@ -120,11 +120,17 @@
     "locales": {
       "en": {
         "manifest.name": "Go Backend Refactor Suite",
-        "manifest.description": "A refactoring system for Go backends: six role characters, a tool-enabled agent.turn workflow node, a review-board agent team, Go refactoring skills, and a Go backend refactor pipeline workflow template that stops before committing unless the build passes, the reviewer approves, and you approve. The pipeline runs in the desktop app; point it at a clean clone of a Go repository."
+        "manifest.description": "A refactoring system for Go backends: six role characters, a tool-enabled agent.turn workflow node, a review-board agent team, Go refactoring skills, and a Go backend refactor pipeline workflow template that stops before committing unless the build passes, the reviewer approves, and you approve. The pipeline runs in the desktop app; point it at a clean clone of a Go repository.",
+        "approval.title": "Commit the automated Go refactor?",
+        "approval.repo": "Review the proposed commit in",
+        "approval.identifiers": "Base, tree and repository IDs"
       },
       "zh-CN": {
         "manifest.name": "Go 后端重构套件",
-        "manifest.description": "面向 Go 后端的重构体系：六个角色、可调用工具的 agent.turn 工作流节点、评审委员会 Agent 团队、Go 重构技能，以及一个 Go 后端重构流水线模板——除非构建通过、评审批准并经你确认，否则不会提交。流水线在桌面端运行；请指向一个干净的 Go 仓库克隆。"
+        "manifest.description": "面向 Go 后端的重构体系：六个角色、可调用工具的 agent.turn 工作流节点、评审委员会 Agent 团队、Go 重构技能，以及一个 Go 后端重构流水线模板——除非构建通过、评审批准并经你确认，否则不会提交。流水线在桌面端运行；请指向一个干净的 Go 仓库克隆。",
+        "approval.title": "提交自动重构的 Go 代码吗？",
+        "approval.repo": "请检查以下仓库中的待提交变更",
+        "approval.identifiers": "基线、目录树和仓库标识"
       }
     }
   }

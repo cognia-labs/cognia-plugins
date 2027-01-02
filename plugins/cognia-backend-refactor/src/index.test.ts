@@ -24,6 +24,25 @@ describe("backend-refactor plugin manifest", () => {
     expect(manifest.workflowTemplates).toHaveLength(1)
   })
 
+  it("keeps the full approval evidence in both workflow languages", () => {
+    const approval = manifest.workflowTemplates?.[0].nodes.find((node) => node.id === "approve")
+    const params = approval?.data.params
+    const defaults = params?.approvalDefaults as Record<string, { title: string; message: string }>
+    expect(defaults).toMatchObject({
+      en: { title: "Commit the automated Go refactor?" },
+      "zh-CN": { title: "提交自动重构的 Go 代码吗？" },
+    })
+    expect(params).toMatchObject(defaults.en)
+    for (const { message } of Object.values(defaults)) {
+      expect(message.match(/\{\{[^}]+\}\}/g)).toEqual([
+        "{{ $vars.repoPath }}",
+        "{{ $node['snapshot'].output }}",
+        "{{ $node['summary'].output }}",
+      ])
+    }
+    expect(defaults["zh-CN"].message).toContain("仓库")
+  })
+
   it("spreads plugin.json rather than restating a subset", () => {
     expect(manifest.runtimeCompatibility).toEqual(manifestJson.runtimeCompatibility)
     expect(manifest.description).toBe(manifestJson.description)

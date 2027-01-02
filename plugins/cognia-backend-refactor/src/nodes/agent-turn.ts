@@ -73,6 +73,21 @@ function isKnownRole(role: string): role is RefactorRole {
   return (REFACTOR_ROLES as readonly string[]).includes(role)
 }
 
+export function reviewerApproved(text: string): boolean {
+  const review = text.trimEnd()
+  const lastLine = review.lastIndexOf("\n") + 1
+  const body = review.slice(0, lastLine)
+  if (review.slice(lastLine) !== "VERDICT: APPROVE" || /\bverdict\s*:/i.test(body)) return false
+  let fence = ""
+  for (const line of body.split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (!marker) continue
+    if (!fence) fence = marker[1]
+    else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = ""
+  }
+  return !fence
+}
+
 export async function executeAgentTurn(
   ctx: StepExecutionContext,
   runtime: AgentTurnRuntime
@@ -132,6 +147,7 @@ export async function executeAgentTurn(
   return {
     output: {
       text: result.text,
+      ...(params.role === "reviewer" ? { approved: reviewerApproved(result.text) } : {}),
       messageId: result.messageId,
       characterId,
       role: params.role ?? null,

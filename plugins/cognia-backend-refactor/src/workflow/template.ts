@@ -13,19 +13,18 @@
  *         └ failure → fix1 → gate2 ─ success → ok2 ┤
  *                                  └ failure → stopGate (fail)
  *   ok1 ┴ ok2 → test → cover → diff → review → verdict
- *   verdict ─ true (VERDICT: APPROVE) → doc → summary → approve
+ *   verdict ─ true (VERDICT: APPROVE) → doc → snapshot → checkSnapshot → summary → checkSummary → approve
  *           └ false (REQUEST CHANGES / no verdict) → stopChanges (fail)
  *   approve ─ approved → commit
  *           └ rejected / timed out → stopRejected (fail)
  *
  * - `clean` refuses to start on a working tree with uncommitted or untracked
- *   files, so every change the commit stages was made by THIS run.
+ *   files. The later snapshot captures the exact proposed tree.
  * - `verdict` routes on the reviewer's final `VERDICT:` line and fails
  *   CLOSED: anything but an unambiguous APPROVE stops before docs and commit.
  * - `approve` is a human gate (notification center / paired phone) showing
  *   the files about to be committed.
- * - `commit` stages tracked changes and the new files the run created — never
- *   `git add -A` over whatever else happens to be in the directory.
+ * - `commit` verifies the approved branch, revision and tree in a private index.
  * - Every give-up path ends on the plugin's `pipeline.stop` node, which FAILS
  *   the run with its reason. (The old give-up leaf was a `flow.set`, which
  *   completes, so a run that could not build was recorded as a success.)
@@ -45,7 +44,9 @@ import type {
   PluginWorkflowTemplateNode,
   PluginWorkflowTemplateEdge,
 } from "@cognia/plugin-sdk"
+import manifest from "../../plugin.json"
 import { nodeKind } from "../ids"
+import { COMMIT_COMMAND, SNAPSHOT_COMMAND, SNAPSHOT_PATTERN, SUMMARY_COMMAND } from "./approval"
 import { AGENT_TURN_KIND } from "../nodes/agent-turn"
 import { PIPELINE_STOP_KIND } from "../nodes/stop"
 
@@ -54,25 +55,26 @@ const PIPELINE_STOP = nodeKind(PIPELINE_STOP_KIND)
 const REPO = "{{ $vars.repoPath }}"
 const GO_GATE = "go build ./... && go vet ./... && go test ./..."
 
+function approvalCopy(copy: (typeof manifest.i18n.locales)["en"]) {
+  return {
+    title: copy["approval.title"],
+    message: `${copy["approval.repo"]} ${REPO}\n${copy["approval.identifiers"]}\n{{ $node['snapshot'].output }}\n\n{{ $node['summary'].output }}`,
+  }
+}
+
+const approvalDefaults = {
+  en: approvalCopy(manifest.i18n.locales.en),
+  "zh-CN": approvalCopy(manifest.i18n.locales["zh-CN"]),
+}
+
 /** Refuse to start unless the clone has no uncommitted or untracked files. */
 export const CLEAN_TREE_CHECK =
-  'git rev-parse --is-inside-work-tree >/dev/null && test -z "$(git status --porcelain)"'
-
-/**
- * Stage exactly what the run changed: tracked modifications/deletions, plus
- * the files it created (untracked, not ignored). `clean` guaranteed there were
- * no untracked files at the start, so every one listed here is the run's own.
- */
-export const COMMIT_COMMAND =
-  "git add --update -- . && " +
-  "git ls-files -z --others --exclude-standard | xargs -0 git add -- && " +
-  'git commit -m "refactor: automated Go backend refactor pass"'
+  'git rev-parse --verify HEAD >/dev/null && changes=$(git status --porcelain --untracked-files=all) && test -z "$changes"'
 
 /** What the read-only reviewer is shown: the tracked diff, then the new files. */
 export const REVIEW_DIFF_COMMAND = "git diff HEAD && git ls-files --others --exclude-standard"
 
 /** The reviewer ends with exactly one of these lines (see the reviewer role). */
-export const APPROVE_VERDICT_PATTERN = "VERDICT:\\s*APPROVE\\b"
 export const REQUEST_CHANGES_VERDICT = "VERDICT: REQUEST CHANGES"
 
 /** How long the commit approval waits before it counts as rejected. */
@@ -162,7 +164,7 @@ const NODES: PluginWorkflowTemplateNode[] = [
     type: "trigger.manual",
     typeVersion: 1,
     position: { x: 0, y: 0 },
-    data: { label: "Run" },
+    data: { label: "Run", params: {} },
   },
   terminal("clean", 220, 0, "Require clean tree", CLEAN_TREE_CHECK, "branch"),
   stop(
@@ -170,7 +172,7 @@ const NODES: PluginWorkflowTemplateNode[] = [
     220,
     180,
     "Stop: uncommitted changes",
-    "The repository at repoPath has uncommitted or untracked files. Commit or stash them first, so the pipeline only ever commits its own changes."
+    "The repository at repoPath must have a commit and a clean working tree. Review pending edits before starting a new run."
   ),
   turn(
     "analyze",
@@ -242,24 +244,9 @@ const NODES: PluginWorkflowTemplateNode[] = [
     data: {
       label: "Approved by reviewer?",
       params: {
-        // Fail closed: only an explicit APPROVE line, with no REQUEST CHANGES
-        // line anywhere, continues. A missing verdict routes to `false`.
         conditions: {
           combinator: "all",
-          conditions: [
-            {
-              left: "{{ $node['review'].text }}",
-              operator: "regex",
-              right: APPROVE_VERDICT_PATTERN,
-              caseSensitive: true,
-            },
-            {
-              left: "{{ $node['review'].text }}",
-              operator: "notContains",
-              right: REQUEST_CHANGES_VERDICT,
-              caseSensitive: true,
-            },
-          ],
+          conditions: [{ left: "{{ $node['review'].approved }}", operator: "eq", right: true }],
         },
       },
     },
@@ -279,18 +266,73 @@ const NODES: PluginWorkflowTemplateNode[] = [
     "Update docs",
     "Update README / ADRs / API docs to match the refactor."
   ),
-  terminal("summary", 2860, 0, "List changes", "git status --short && git diff --stat", "throw"),
+  terminal("snapshot", 2860, 0, "Capture proposed tree", SNAPSHOT_COMMAND, "throw"),
+  {
+    id: "checkSnapshot",
+    type: "flow.branch",
+    typeVersion: 2,
+    position: { x: 3080, y: 0 },
+    data: {
+      label: "Captured exact revision and tree?",
+      params: {
+        conditions: {
+          combinator: "all",
+          conditions: [
+            {
+              left: "{{ $node['snapshot'].output }}",
+              operator: "regex",
+              right: SNAPSHOT_PATTERN,
+              caseSensitive: true,
+            },
+            { left: "{{ $node['snapshot'].outputTruncated }}", operator: "eq", right: false },
+          ],
+        },
+      },
+    },
+  },
+  stop(
+    "stopSnapshot",
+    3080,
+    180,
+    "Stop: incomplete proposal",
+    "The terminal did not return a complete commit proposal. Inspect the repository and run again."
+  ),
+  terminal("summary", 3300, 0, "Review exact patch", SUMMARY_COMMAND, "throw"),
+  {
+    id: "checkSummary",
+    type: "flow.branch",
+    typeVersion: 2,
+    position: { x: 3520, y: 0 },
+    data: {
+      label: "Captured full patch?",
+      params: {
+        conditions: {
+          combinator: "all",
+          conditions: [
+            { left: "{{ $node['summary'].outputTruncated }}", operator: "eq", right: false },
+            { left: "{{ $node['summary'].output }}", operator: "isNotEmpty" },
+          ],
+        },
+      },
+    },
+  },
+  stop(
+    "stopSummary",
+    3520,
+    180,
+    "Stop: incomplete patch",
+    "The terminal did not confirm a complete patch. Review the working tree manually before committing."
+  ),
   {
     id: "approve",
     type: "action.approval.request",
     typeVersion: 1,
-    position: { x: 3080, y: 0 },
+    position: { x: 3740, y: 0 },
     data: {
       label: "Approve commit",
       params: {
-        title: "Commit the automated Go refactor?",
-        message:
-          "The reviewer approved the change. Approving commits these files in {{ $vars.repoPath }}:\n\n{{ $node['summary'].output }}",
+        ...approvalDefaults.en,
+        approvalDefaults,
         timeoutMs: COMMIT_APPROVAL_TIMEOUT_MS,
         onTimeout: "reject",
       },
@@ -298,12 +340,12 @@ const NODES: PluginWorkflowTemplateNode[] = [
   },
   stop(
     "stopRejected",
-    3080,
+    3740,
     180,
     "Stop: commit not approved",
     "The commit was rejected (or the approval timed out). The refactor is left uncommitted in the working tree for you to review."
   ),
-  terminal("commit", 3300, 0, "Commit", COMMIT_COMMAND, "throw"),
+  terminal("commit", 3960, 0, "Commit", COMMIT_COMMAND, "throw"),
 ]
 
 function branch(
@@ -347,8 +389,13 @@ const EDGES: PluginWorkflowTemplateEdge[] = [
   // Only an approving reviewer lets the run reach docs and the commit gate.
   branch("e_verdict_doc", "verdict", "true", "doc"),
   branch("e_verdict_stopChanges", "verdict", "false", "stopChanges"),
-  { id: "e_doc_summary", source: "doc", target: "summary" },
-  { id: "e_summary_approve", source: "summary", target: "approve" },
+  { id: "e_doc_snapshot", source: "doc", target: "snapshot" },
+  { id: "e_snapshot_check", source: "snapshot", target: "checkSnapshot" },
+  branch("e_check_summary", "checkSnapshot", "true", "summary"),
+  branch("e_check_stop", "checkSnapshot", "false", "stopSnapshot"),
+  { id: "e_summary_check", source: "summary", target: "checkSummary" },
+  branch("e_check_approve", "checkSummary", "true", "approve"),
+  branch("e_check_stopSummary", "checkSummary", "false", "stopSummary"),
   // A person approves the exact file list before anything is committed.
   branch("e_approve_commit", "approve", "approved", "commit"),
   branch("e_approve_stopRejected", "approve", "rejected", "stopRejected"),
@@ -362,6 +409,13 @@ export const REFACTOR_PIPELINE_TEMPLATE = defineWorkflowTemplate({
   category: "automation",
   icon: "Wrench",
   complexity: "advanced",
+  settings: {
+    errorPolicy: "stop",
+    concurrency: 1,
+    timeoutMs: COMMIT_APPROVAL_TIMEOUT_MS + 2 * 60 * 60 * 1000,
+    retryDefaults: { attempts: 3, backoff: "exponential", baseMs: 1000, maxMs: 30_000 },
+    onFailure: { runCatchNodes: true, notify: false },
+  },
   nodes: NODES,
   edges: EDGES,
   requires: { pluginNodeKinds: [AGENT_TURN, PIPELINE_STOP] },
