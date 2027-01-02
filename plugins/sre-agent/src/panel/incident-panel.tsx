@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { ArrowLeftIcon, ShieldAlertIcon, XIcon } from "lucide-react"
 import { Button } from "@cognia/plugin-ui"
 import { ScrollArea } from "@cognia/plugin-ui"
@@ -9,7 +9,7 @@ import { usePluginTranslations } from "@cognia/plugin-sdk/api/i18n"
 import { cn } from "@cognia/plugin-ui"
 import type { ContextPanelRenderProps } from "@cognia/plugin-sdk"
 import { FIXTURE_ALERT } from "../fixtures"
-import { defaultIncidentWindow } from "../runtime"
+import { defaultIncidentWindow, type SreRuntime } from "../runtime"
 import {
   applyTimeline,
   applyValidation,
@@ -21,18 +21,24 @@ import {
   createIncidentFromAlert,
   dismissIncident,
   reopenIncident,
+  type IncidentGroup,
+  type IncidentOrder,
   type SreIncident,
   type SreIncidentSeverity,
 } from "../incident/model"
 import {
   deleteIncident as deleteIncidentRow,
-  listIncidentsForSession,
-  listIncidents,
+  getIncident,
+  INCIDENT_PAGE_SIZE,
+  readIncidentPage,
   putIncident,
+  replaceIncidentIfCurrent,
+  sameInvestigation,
 } from "../incident/store"
 import {
   peekSrePanelRuntime,
   recentSreToolActivity,
+  selectSreIncident,
   subscribeSreToolActivity,
   type SreToolActivity,
 } from "../panel-runtime"
@@ -84,7 +90,12 @@ export function activityForIncident(
   activity: readonly SreToolActivity[],
   incident: SreIncident
 ): SreToolActivity[] {
-  return activity.filter((entry) => entry.at >= incident.createdAt)
+  return activity.filter(
+    (entry) =>
+      entry.at >= incident.createdAt &&
+      (!entry.sessionId || entry.sessionId === incident.sessionId) &&
+      (!entry.incidentId || entry.incidentId === incident.id)
+  )
 }
 
 /**
@@ -145,7 +156,35 @@ export function latestAgentTimeline(
  * Every write, query and delete reports its failure in the panel; nothing is
  * fire-and-forget.
  */
-export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
+export function IncidentPanel(props: ContextPanelRenderProps) {
+  const { resource } = props
+  return (
+    <IncidentView
+      key={resource.kind === "session" ? resource.sessionId : resource.kind}
+      {...props}
+    />
+  )
+}
+
+async function checkIncident(runtime: SreRuntime, incident: SreIncident) {
+  const ids = await runtime.restoreEvidence({
+    environment: incident.environment,
+    ...incident.window,
+    ids: incident.evidenceIds,
+  })
+  return runtime.validateTimeline(
+    {
+      rows: incident.timeline,
+      findings: incident.findings,
+      recommendations: incident.recommendations,
+    },
+    ids
+  )
+}
+
+type PageRequest = { group: IncidentGroup; after?: IncidentOrder; displayed?: number }
+
+function IncidentView({ resource, active }: ContextPanelRenderProps) {
   const t = usePluginTranslations(PLUGIN_ID)
   const bridge = peekSrePanelRuntime()
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -154,6 +193,14 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
 
   const sessionId = resource.kind === "session" ? resource.sessionId : undefined
   const [incidents, setIncidents] = useState<SreIncident[]>([])
+  const currentRows = useRef(incidents)
+  useLayoutEffect(() => {
+    currentRows.current = incidents
+    return () => {
+      currentRows.current = []
+    }
+  }, [incidents])
+  const awaitingCheck = useRef(new WeakSet<SreIncident>())
   /**
    * Whether the STORED rows have arrived. `loaded` below folds in the no-storage
    * shell, where there is nothing to wait for — deriving it that way keeps the
@@ -161,7 +208,13 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
    */
   const [rowsLoaded, setRowsLoaded] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [loadAttempt, setLoadAttempt] = useState(0)
+  const [request, setRequest] = useState<PageRequest>({ group: "investigating" })
+  const [page, setPage] = useState<{
+    request: PageRequest
+    unseen: Record<IncidentGroup, number>
+    next?: IncidentOrder
+  }>()
+  const changed = useRef(false)
   const [actionError, setActionError] = useState<PanelError | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -175,14 +228,39 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
 
   useEffect(() => subscribeSreToolActivity(setActivity), [])
 
+  const refresh = useCallback(() => {
+    setRequest(({ group }) => ({ group }))
+  }, [])
+
   useEffect(() => {
     if (!dexie) return
     let cancelled = false
-    const load = sessionId ? listIncidentsForSession(dexie, sessionId) : listIncidents(dexie)
-    load
-      .then((rows) => {
+    readIncidentPage(dexie, sessionId, {
+      group: request.group,
+      after: request.after,
+      limit: INCIDENT_PAGE_SIZE,
+    })
+      .then(({ rows, counts, next }) => {
         if (cancelled) return
-        setIncidents(rows)
+        const incoming = rows.map((row) => {
+          if (!row.validation) return row
+          const pending = { ...row, validation: null }
+          awaitingCheck.current.add(pending)
+          return pending
+        })
+        setIncidents((previous) => {
+          if (!request.after) return incoming
+          const ids = new Set(incoming.map((row) => row.id))
+          return [...previous.filter((row) => !ids.has(row.id)), ...incoming]
+        })
+        const unseen = { ...counts }
+        unseen[request.group] = Math.max(
+          0,
+          unseen[request.group] - (request.displayed ?? 0) - incoming.length
+        )
+        setPage({ request, unseen, next })
+        if (!request.after)
+          setSelectedId((current) => (incoming.some((row) => row.id === current) ? current : null))
         setLoadError(null)
         setRowsLoaded(true)
       })
@@ -194,14 +272,23 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
     return () => {
       cancelled = true
     }
-  }, [dexie, sessionId, loadAttempt])
+  }, [dexie, sessionId, request])
 
   const loaded = !dexie || rowsLoaded
 
-  const openCount = useMemo(
-    () => incidents.filter((incident) => incident.status === "investigating").length,
-    [incidents]
-  )
+  const counts = useMemo(() => {
+    const totals = page ? { ...page.unseen } : { investigating: 0, unconfirmed: 0, closed: 0 }
+    for (const { status } of incidents)
+      totals[status === "resolved" || status === "dismissed" ? "closed" : status]++
+    return totals
+  }, [incidents, page])
+  const openCount = counts.investigating
+
+  const backToList = useCallback(() => {
+    setSelectedId(null)
+    if (dexie && changed.current) refresh()
+    changed.current = false
+  }, [dexie, refresh])
 
   // Push the open count onto this panel's own rail button. Without it the only
   // way to learn an investigation is running is to open the panel and look —
@@ -210,39 +297,84 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
     bridge?.contextPanels.setBadge(PANEL_ID, openCount)
   }, [bridge, openCount])
 
-  /** Write one incident through to state and, when there is one, to storage. */
-  const save = useCallback(
-    (incident: SreIncident) => {
-      setIncidents((previous) => {
-        const without = previous.filter((entry) => entry.id !== incident.id)
-        return [...without, incident].sort(compareIncidents)
-      })
-      if (!dexie) return
-      putIncident(dexie, incident).catch((error: unknown) =>
-        setActionError({ key: "error.save", message: messageOf(error) })
+  const onConflict = useCallback(
+    (key: "error.save" | "error.delete") => {
+      setActionError({ key, message: t("error.stale") })
+      refresh()
+    },
+    [refresh, t]
+  )
+
+  const saveResult = useCallback(
+    async (before: SreIncident, after: SreIncident) => {
+      if (!currentRows.current.includes(before)) return
+      if (dexie && !(await replaceIncidentIfCurrent(dexie, before, after))) {
+        onConflict("error.save")
+        return
+      }
+      changed.current = true
+      setIncidents((rows) =>
+        rows.map((row) => (row === before ? after : row)).sort(compareIncidents)
       )
     },
-    [dexie]
+    [dexie, onConflict]
   )
+
+  const changeStatus = (before: SreIncident, after: SreIncident) => {
+    void saveResult(before, after).catch((error: unknown) =>
+      setActionError({ key: "error.save", message: messageOf(error) })
+    )
+  }
 
   const selected = useMemo(
     () => incidents.find((incident) => incident.id === selectedId) ?? null,
     [incidents, selectedId]
   )
 
+  useEffect(() => {
+    if (active && selectedId && sessionId) return selectSreIncident(sessionId, selectedId)
+  }, [active, selectedId, sessionId])
+
+  useEffect(() => {
+    if (!selected || !runtime || !awaitingCheck.current.has(selected)) return
+    let active = true
+    void checkIncident(runtime, selected)
+      .then(async (validation) => {
+        const latest = dexie ? await getIncident(dexie, selected.id) : selected
+        if (!active) return
+        if (!latest || !sameInvestigation(latest, selected)) {
+          refresh()
+          return
+        }
+        setIncidents((rows) => rows.map((row) => (row === selected ? { ...row, validation } : row)))
+      })
+      .catch((error: unknown) => {
+        if (active) setActionError({ key: "error.validate", message: messageOf(error) })
+      })
+    return () => {
+      active = false
+    }
+  }, [dexie, runtime, selected, refresh])
+
   const openIncident = useCallback(
-    (incident: SreIncident) => {
-      save(incident)
-      setSelectedId(incident.id)
+    async (incident: SreIncident) => {
+      try {
+        if (dexie) await putIncident(dexie, incident)
+        changed.current = true
+        setIncidents((previous) => [...previous, incident].sort(compareIncidents))
+        setSelectedId(incident.id)
+      } catch (error) {
+        setActionError({ key: "error.save", message: messageOf(error) })
+      }
     },
-    [save]
+    [dexie]
   )
 
   const createFromForm = useCallback(
     (values: CreateIncidentValues) => {
       if (!runtime) return
       setCreating(false)
-      openIncident(
+      void openIncident(
         createIncident({
           id: newId(),
           now: nowIso(),
@@ -261,7 +393,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
    * corpus, and tagged `demo` so the list never shows it as a real page.
    */
   const openDemoIncident = useCallback(() => {
-    openIncident({
+    void openIncident({
       ...createIncidentFromAlert(
         {
           time: FIXTURE_ALERT.time,
@@ -294,12 +426,12 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
           ...incident.window,
           ids: evidenceIds,
         })
-        save(attachEvidence(incident, result.evidenceIds, nowIso()))
+        await saveResult(incident, attachEvidence(incident, result.evidenceIds, nowIso()))
       } catch (error) {
         setActionError({ key: "error.pin", message: messageOf(error) })
       }
     },
-    [runtime, save]
+    [runtime, saveResult]
   )
 
   const pinAgentEvidence = useCallback(
@@ -316,32 +448,31 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
                 ids: logIds,
               })
             : null
-        save(attachEvidence(incident, [...(logs?.evidenceIds ?? []), ...resolved], nowIso()))
+        await saveResult(
+          incident,
+          attachEvidence(incident, [...(logs?.evidenceIds ?? []), ...resolved], nowIso())
+        )
       } catch (error) {
         setActionError({ key: "error.pin", message: messageOf(error) })
       }
     },
-    [activity, runtime, save]
+    [activity, runtime, saveResult]
   )
 
   const validate = useCallback(
-    async (incident: SreIncident) => {
+    async (incident: SreIncident, draft = incident) => {
       if (!runtime) return
       setValidating(true)
       try {
-        const result = await runtime.validateTimeline({
-          rows: incident.timeline,
-          findings: incident.findings,
-          recommendations: incident.recommendations,
-        })
-        save(applyValidation(incident, result, nowIso()))
+        const result = await checkIncident(runtime, draft)
+        await saveResult(incident, applyValidation(draft, result, nowIso()))
       } catch (error) {
         setActionError({ key: "error.validate", message: messageOf(error) })
       } finally {
         setValidating(false)
       }
     },
-    [runtime, save]
+    [runtime, saveResult]
   )
 
   /** Delete after an explicit confirmation; the row stays if the delete fails. */
@@ -355,16 +486,20 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
         cancelLabel: t("delete.cancel"),
         variant: "destructive",
       })
-      if (!confirmed) return
+      if (!confirmed || !currentRows.current.includes(incident)) return
       try {
-        if (dexie) await deleteIncidentRow(dexie, incident.id)
+        if (dexie && !(await deleteIncidentRow(dexie, incident))) {
+          onConflict("error.delete")
+          return
+        }
         setIncidents((previous) => previous.filter((entry) => entry.id !== incident.id))
-        setSelectedId(null)
+        changed.current = true
+        backToList()
       } catch (error) {
         setActionError({ key: "error.delete", message: messageOf(error) })
       }
     },
-    [bridge, dexie, t]
+    [backToList, bridge, dexie, onConflict, t]
   )
 
   if (!runtime) {
@@ -393,7 +528,6 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
     : 0
   const agentTimeline = selected ? latestAgentTimeline(activity, selected) : null
   const agentTimelineDraft = agentTimeline?.timelineDraft
-  const agentTimelineValidation = agentTimeline?.validation
 
   return (
     <div ref={containerRef} className="flex h-full flex-col" data-testid="sre-panel">
@@ -404,7 +538,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
             size="icon"
             className={TOUCH_ICON_BUTTON}
             aria-label={t("panel.back")}
-            onClick={() => setSelectedId(null)}
+            onClick={backToList}
           >
             <ArrowLeftIcon className="size-3.5" />
           </Button>
@@ -430,12 +564,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
           <span className="min-w-0 flex-1 break-words">
             {t("error.load", { message: loadError })}
           </span>
-          <Button
-            variant="outline"
-            size="sm"
-            className={TOUCH_BUTTON}
-            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-          >
+          <Button variant="outline" size="sm" className={TOUCH_BUTTON} onClick={refresh}>
             {t("error.retry")}
           </Button>
         </div>
@@ -470,6 +599,23 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
             ) : null}
             <IncidentList
               incidents={incidents}
+              page={
+                page && {
+                  group: page.request.group,
+                  counts,
+                  busy: page.request !== request && !loadError,
+                  select: (group) => setRequest({ group }),
+                  more:
+                    page.next &&
+                    (() => {
+                      setRequest({
+                        group: page.request.group,
+                        after: page.next,
+                        displayed: incidents.length,
+                      })
+                    }),
+                }
+              }
               runtime={runtime}
               canCreate={Boolean(sessionId)}
               onOpen={setSelectedId}
@@ -541,15 +687,15 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
               validating={validating}
               onValidate={() => void validate(selected)}
             />
-            {agentTimelineDraft && agentTimelineValidation ? (
+            {agentTimelineDraft ? (
               <Button
                 variant="outline"
                 size="sm"
                 className={TOUCH_BUTTON}
-                onClick={() => {
-                  const withTimeline = applyTimeline(selected, agentTimelineDraft, nowIso())
-                  save(applyValidation(withTimeline, agentTimelineValidation, nowIso()))
-                }}
+                disabled={validating}
+                onClick={() =>
+                  void validate(selected, applyTimeline(selected, agentTimelineDraft, nowIso()))
+                }
                 data-testid="sre-apply-agent-timeline"
               >
                 {t("agent.applyTimeline")}
@@ -558,7 +704,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
 
             <ConclusionCard
               incident={selected}
-              onConclude={() => save(concludeIncident(selected, nowIso()))}
+              onConclude={() => changeStatus(selected, concludeIncident(selected, nowIso()))}
             />
 
             <div className="flex flex-wrap items-center gap-2 border-t pt-2">
@@ -566,7 +712,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
                 <Button
                   size="sm"
                   className={TOUCH_BUTTON}
-                  onClick={() => save(confirmIncident(selected, nowIso()))}
+                  onClick={() => changeStatus(selected, confirmIncident(selected, nowIso()))}
                   data-testid="sre-confirm"
                 >
                   {t("actions.confirm")}
@@ -577,7 +723,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
                   variant="outline"
                   size="sm"
                   className={TOUCH_BUTTON}
-                  onClick={() => save(dismissIncident(selected, nowIso()))}
+                  onClick={() => changeStatus(selected, dismissIncident(selected, nowIso()))}
                   data-testid="sre-dismiss"
                 >
                   {t("actions.dismiss")}
@@ -587,7 +733,7 @@ export function IncidentPanel({ resource, active }: ContextPanelRenderProps) {
                   variant="outline"
                   size="sm"
                   className={TOUCH_BUTTON}
-                  onClick={() => save(reopenIncident(selected, nowIso()))}
+                  onClick={() => changeStatus(selected, reopenIncident(selected, nowIso()))}
                   data-testid="sre-reopen"
                 >
                   {t("actions.reopen")}

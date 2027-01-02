@@ -186,7 +186,11 @@ describe("status transitions", () => {
 
   it("reopening clears the conclusion stamp so the phase falls back", () => {
     const concluded = concludeIncident(
-      applyValidation(applyTimeline(base(), { rows: [ROW] }, LATER), PASS, LATER),
+      applyValidation(
+        applyTimeline(attachEvidence(base(), ROW.evidenceIds, LATER), { rows: [ROW] }, LATER),
+        PASS,
+        LATER
+      ),
       LATER
     )
     expect(derivePhase(concluded)).toBe("conclusion")
@@ -259,8 +263,28 @@ describe("canConclude / concludeIncident", () => {
     expect(() => concludeIncident(incident, LATER)).toThrow(blocker)
   })
 
+  it("requires pinned citations for rows and findings, and rechecks after a pin changes", () => {
+    const current = applyTimeline(
+      base(),
+      { rows: [ROW], findings: [{ text: "fallback", evidenceIds: ["log_004"] }] },
+      LATER
+    )
+    const imported = applyValidation(current, PASS, LATER)
+    expect(canConclude(imported)).toEqual({ ok: false, blocker: "evidence.unpinned" })
+    const pinnedRow = attachEvidence(imported, ["log_003"], LATER)
+    expect(pinnedRow.validation).toBeNull()
+    expect(canConclude(applyValidation(pinnedRow, PASS, LATER)).ok).toBe(false)
+    const ready = applyValidation(attachEvidence(pinnedRow, ["log_004"], LATER), PASS, LATER)
+    expect(canConclude(ready)).toEqual({ ok: true })
+    expect(detachEvidence(ready, ["log_003"], LATER).validation).toBeNull()
+  })
+
   it("concludes a validated timeline and stamps the moment", () => {
-    const ready = applyValidation(applyTimeline(base(), { rows: [ROW] }, LATER), PASS, LATER)
+    const ready = applyValidation(
+      applyTimeline(attachEvidence(base(), ROW.evidenceIds, LATER), { rows: [ROW] }, LATER),
+      PASS,
+      LATER
+    )
     expect(canConclude(ready)).toEqual({ ok: true })
     const concluded = concludeIncident(ready, LATER)
     expect(concluded).toMatchObject({ status: "resolved", concludedAt: LATER, updatedAt: LATER })
@@ -283,6 +307,15 @@ describe("setAgentRun", () => {
 })
 
 describe("compareIncidents", () => {
+  it("orders equal status and update keys by ascending id across scope boundaries", () => {
+    const keys = ["b", "a", "Z"].map((id) => ({
+      id,
+      status: "investigating" as const,
+      updatedAt: NOW,
+    }))
+    expect(keys.sort(compareIncidents).map((key) => key.id)).toEqual(["Z", "a", "b"])
+  })
+
   it("puts open work first, then the most recently touched", () => {
     const rows: SreIncident[] = [
       base({ id: "d", status: "dismissed", updatedAt: LATER }),

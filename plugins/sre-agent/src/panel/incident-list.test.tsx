@@ -50,6 +50,32 @@ function renderList(
   return props
 }
 
+it("shows the next page without losing the status filter or the first page", async () => {
+  renderList([
+    ...Array.from({ length: 23 }, (_, i) => incident(`row-${i}`, "investigating")),
+    incident("other", "resolved"),
+  ])
+  expect(screen.getAllByTestId("sre-incident-row")).toHaveLength(20)
+  await userEvent.click(screen.getByRole("button", { name: "Show more incidents" }))
+  expect(screen.getAllByTestId("sre-incident-row")).toHaveLength(23)
+  expect(screen.queryByText("other")).not.toBeInTheDocument()
+})
+
+it("keeps other groups reachable when a stored page has no visible rows", async () => {
+  const select = jest.fn()
+  renderList([], {
+    page: {
+      group: "investigating",
+      counts: { investigating: 0, unconfirmed: 0, closed: 17 },
+      busy: false,
+      select,
+    },
+  })
+  expect(screen.getByText("Nothing in this group.")).toBeInTheDocument()
+  await userEvent.click(screen.getByRole("button", { name: "Closed 17" }))
+  expect(select).toHaveBeenCalledWith("closed")
+})
+
 describe("groupIncidents", () => {
   it("folds resolved and dismissed into one closed group", () => {
     const groups = groupIncidents([

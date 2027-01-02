@@ -85,11 +85,58 @@ function unsupportedClaims(
   return unsupported
 }
 
-function eventHasEvidenceSupport(event: string, evidence: SreEvidence[]): boolean {
-  const evidenceBody = JSON.stringify(evidence).toLowerCase()
+const EVENT_TERMS: [RegExp, string][] = [
+  [/切换(?:至|到)?备用|故障转移|回退|降级/, "fallback"],
+  [/超时/, "timeout"],
+  [/重试/, "retry"],
+  [/选定路由|选择路由|路由选择/, "route"],
+  [/收到请求|接收请求/, "accepted"],
+  [/请求完成|完成请求/, "completed"],
+]
+
+function evidenceAt(time: string, evidence: SreEvidence[]): SreValidationIssue | SreEvidence[] {
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,3}))?$/.exec(time)
+  const instant =
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,3}))?(?:Z|[+-]\d\d:\d\d)$/.exec(
+      time
+    )
+  const start = Date.parse(clock ? `1970-01-01T${time}Z` : time)
+  if (
+    (!clock && !instant) ||
+    !Number.isFinite(start) ||
+    (instant && !new Date(instant[1]).toISOString().startsWith(instant[1]))
+  )
+    return issue("row.time_invalid", "Use UTC HH:mm:ss[.SSS] or an ISO timestamp with timezone")
+  const precision = 10 ** (3 - (clock?.[1] ?? instant?.[2] ?? "").length)
+  const supported = evidence.filter((item) => {
+    const from =
+      item.source === "trace" ? item.startTime : item.source === "logs" ? item.time : undefined
+    if (!from) return false
+    const earliest = Date.parse(from)
+    const latest = item.source === "trace" && item.endTime ? Date.parse(item.endTime) : earliest
+    if (!clock) return start <= latest && start + precision > earliest
+    const day = 86_400_000
+    const eventAt = Math.floor(earliest / day) * day + start
+    return (eventAt <= latest && eventAt + precision > earliest) || eventAt + day <= latest
+  })
+  return supported.length
+    ? supported
+    : issue("row.time_conflict", "Row time does not match a cited log or trace in UTC")
+}
+
+function eventHasEvidenceSupport(event: string, evidence: SreEvidence): boolean {
+  const name =
+    evidence.source === "logs"
+      ? evidence.eventName
+      : evidence.source === "trace"
+        ? evidence.name
+        : undefined
+  const evidenceBody = (name ?? JSON.stringify(evidence.raw)).toLowerCase()
+  const equivalents = EVENT_TERMS.filter(([pattern]) => pattern.test(event))
+  if (equivalents.length) return equivalents.every(([, term]) => evidenceBody.includes(term))
   return event
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word.length >= 4 && !GENERIC_EVENT_WORDS.has(word))
     .some((word) => evidenceBody.includes(word))
 }
@@ -152,14 +199,26 @@ export function validateTimelineDraft(
           issue("row.metrics_only_event", "metrics cannot establish a request event", { rowIndex })
         )
       }
-      const claims = collectClaims(citedEvidence)
-      if (!claims.service.has(row.component.toLowerCase())) {
+      const timed = evidenceAt(row.time, citedEvidence)
+      if (!Array.isArray(timed)) issues.push({ ...timed, rowIndex })
+      const records = Array.isArray(timed) ? timed : citedEvidence
+      const witnesses = records.filter((item) =>
+        [item.service, item.component].some(
+          (value) => value?.toLowerCase() === row.component.toLowerCase()
+        )
+      )
+      if (!witnesses.length) {
         issues.push(
-          issue("row.component_unsupported", "component is not present in cited evidence", {
-            rowIndex,
-          })
+          issue(
+            "row.component_unsupported",
+            "no cited log or trace has this component at the stated time",
+            {
+              rowIndex,
+            }
+          )
         )
       }
+      const claims = collectClaims(citedEvidence)
       for (const unsupported of unsupportedClaims(
         [row.event, row.notes, ...(row.signals ?? [])].filter(Boolean).join(" "),
         claims
@@ -172,9 +231,13 @@ export function validateTimelineDraft(
           )
         )
       }
-      if (!eventHasEvidenceSupport(row.event, citedEvidence)) {
+      if (!witnesses.some((record) => eventHasEvidenceSupport(row.event, record))) {
         issues.push(
-          issue("row.event_unsupported", "event is not supported by cited evidence", { rowIndex })
+          issue(
+            "row.event_unsupported",
+            "no cited record supports the event at this time on this component",
+            { rowIndex }
+          )
         )
       }
     }

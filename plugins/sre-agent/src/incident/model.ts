@@ -29,6 +29,15 @@ export type SreIncidentSeverity = "info" | "warning" | "critical"
  */
 export type SreIncidentStatus = "unconfirmed" | "investigating" | "resolved" | "dismissed"
 
+export const INCIDENT_GROUPS = {
+  investigating: ["investigating"],
+  unconfirmed: ["unconfirmed"],
+  closed: ["resolved", "dismissed"],
+} as const satisfies Record<string, readonly SreIncidentStatus[]>
+export type IncidentGroup = keyof typeof INCIDENT_GROUPS
+export const INCIDENT_STATUS_ORDER = Object.values(INCIDENT_GROUPS).flat()
+export type IncidentOrder = Pick<SreIncident, "id" | "updatedAt" | "status">
+
 export type SreIncidentPhase = "scope" | "evidence" | "attribution" | "conclusion"
 
 export const SRE_INCIDENT_PHASES: readonly SreIncidentPhase[] = [
@@ -105,7 +114,11 @@ export interface SreIncident {
 
 /** Why an incident may not be concluded yet. Codes, so the panel can translate them. */
 export type SreConcludeBlocker =
-  "timeline.empty" | "validation.missing" | "validation.failed" | "status.closed"
+  | "timeline.empty"
+  | "validation.missing"
+  | "validation.failed"
+  | "status.closed"
+  | "evidence.unpinned"
 
 export interface SreConcludeCheck {
   ok: boolean
@@ -247,7 +260,7 @@ export function attachEvidence(
 ): SreIncident {
   const merged = unique([...incident.evidenceIds, ...evidenceIds])
   if (merged.length === incident.evidenceIds.length) return incident
-  return touch(incident, now, { evidenceIds: merged })
+  return touch(incident, now, { evidenceIds: merged, validation: null })
 }
 
 /**
@@ -266,7 +279,7 @@ export function detachEvidence(
   const drop = new Set(evidenceIds)
   const kept = incident.evidenceIds.filter((id) => !drop.has(id))
   if (kept.length === incident.evidenceIds.length) return incident
-  return touch(incident, now, { evidenceIds: kept })
+  return touch(incident, now, { evidenceIds: kept, validation: null })
 }
 
 /**
@@ -315,6 +328,10 @@ export function canConclude(incident: SreIncident): SreConcludeCheck {
   if (incident.timeline.length === 0) return { ok: false, blocker: "timeline.empty" }
   if (!incident.validation) return { ok: false, blocker: "validation.missing" }
   if (!incident.validation.ok) return { ok: false, blocker: "validation.failed" }
+  const pinned = new Set(incident.evidenceIds)
+  const claims = [...incident.timeline, ...incident.findings, ...incident.recommendations]
+  if (claims.some((claim) => claim.evidenceIds.some((id) => !pinned.has(id))))
+    return { ok: false, blocker: "evidence.unpinned" }
   return { ok: true }
 }
 
@@ -332,12 +349,10 @@ export function concludeIncident(incident: SreIncident, now: string): SreInciden
 }
 
 /** Sort key for the incident list: open work first, then most recently touched. */
-export function compareIncidents(left: SreIncident, right: SreIncident): number {
-  const rank: Record<SreIncidentStatus, number> = {
-    investigating: 0,
-    unconfirmed: 1,
-    resolved: 2,
-    dismissed: 3,
-  }
-  return rank[left.status] - rank[right.status] || right.updatedAt.localeCompare(left.updatedAt)
+export function compareIncidents(left: IncidentOrder, right: IncidentOrder): number {
+  return (
+    INCIDENT_STATUS_ORDER.indexOf(left.status) - INCIDENT_STATUS_ORDER.indexOf(right.status) ||
+    right.updatedAt.localeCompare(left.updatedAt) ||
+    (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+  )
 }

@@ -7,16 +7,22 @@ import { cn } from "@cognia/plugin-ui"
 import { usePluginTranslations } from "@cognia/plugin-sdk/api/i18n"
 import { PLUGIN_ID } from "../ids"
 import type { SreRuntime } from "../runtime"
-import type { SreIncident, SreIncidentSeverity, SreIncidentStatus } from "../incident/model"
+import {
+  INCIDENT_GROUPS,
+  type IncidentGroup as Group,
+  type SreIncident,
+  type SreIncidentSeverity,
+} from "../incident/model"
+import { INCIDENT_PAGE_SIZE } from "../incident/store"
 import { SourcesCard } from "./sources-card"
 import { TOUCH_BUTTON } from "./touch"
 
-type Group = "investigating" | "unconfirmed" | "closed"
-
-const GROUP_STATUSES: Record<Group, SreIncidentStatus[]> = {
-  investigating: ["investigating"],
-  unconfirmed: ["unconfirmed"],
-  closed: ["resolved", "dismissed"],
+interface StoredPage {
+  group: Group
+  counts: Record<Group, number>
+  busy: boolean
+  select: (group: Group) => void
+  more?: () => void
 }
 
 /**
@@ -58,6 +64,7 @@ export function SeverityLabel({ severity }: { severity: SreIncidentSeverity }) {
 
 export function IncidentList({
   incidents,
+  page,
   runtime,
   canCreate,
   onOpen,
@@ -65,6 +72,7 @@ export function IncidentList({
   onOpenDemo,
 }: {
   incidents: readonly SreIncident[]
+  page?: StoredPage
   runtime: SreRuntime
   /** False outside a session: an incident belongs to the conversation it came from. */
   canCreate: boolean
@@ -76,11 +84,14 @@ export function IncidentList({
 }) {
   const t = usePluginTranslations(PLUGIN_ID)
   const groups = useMemo(() => groupIncidents(incidents), [incidents])
-  const [group, setGroup] = useState<Group>("investigating")
-  const rows = groups[group]
+  const [localGroup, setGroup] = useState<Group>("investigating")
+  const [visible, setVisible] = useState(INCIDENT_PAGE_SIZE)
+  const group = page?.group ?? localGroup
+  const rows = page ? groups[group] : groups[group].slice(0, visible)
+  const count = (key: Group) => page?.counts[key] ?? groups[key].length
   const demo = runtime.provider().demo
 
-  if (incidents.length === 0) {
+  if (page ? Object.values(page.counts).every((n) => n === 0) : incidents.length === 0) {
     return (
       <div className="space-y-4 p-3" data-testid="sre-incident-empty">
         <div className="space-y-2 py-4 text-center">
@@ -122,11 +133,16 @@ export function IncidentList({
   return (
     <div className="space-y-2 p-3" data-testid="sre-incident-list">
       <div className="flex flex-wrap items-center gap-1">
-        {(Object.keys(GROUP_STATUSES) as Group[]).map((candidate) => (
+        {(Object.keys(INCIDENT_GROUPS) as Group[]).map((candidate) => (
           <button
             key={candidate}
             type="button"
-            onClick={() => setGroup(candidate)}
+            disabled={page?.busy}
+            onClick={() => {
+              if (page) return page.select(candidate)
+              setGroup(candidate)
+              setVisible(INCIDENT_PAGE_SIZE)
+            }}
             aria-pressed={group === candidate}
             className={cn(
               "min-h-9 rounded-pill px-3 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-7 sm:px-2",
@@ -135,14 +151,14 @@ export function IncidentList({
                 : "text-muted-foreground [@media(hover:hover)]:hover:bg-muted"
             )}
           >
-            {t(`list.filter.${candidate}`, { count: groups[candidate].length })}
+            {t(`list.filter.${candidate}`, { count: count(candidate) })}
           </button>
         ))}
         <Button
           size="sm"
           variant="outline"
           className={cn(TOUCH_BUTTON, "ml-auto")}
-          disabled={!canCreate}
+          disabled={!canCreate || page?.busy}
           onClick={onNew}
           data-testid="sre-new-incident"
         >
@@ -159,6 +175,7 @@ export function IncidentList({
             <li key={incident.id}>
               <button
                 type="button"
+                disabled={page?.busy}
                 className="flex min-h-11 w-full items-start gap-2 rounded-sm py-2 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)]:hover:bg-muted/50"
                 onClick={() => onOpen(incident.id)}
                 data-testid="sre-incident-row"
@@ -193,6 +210,17 @@ export function IncidentList({
           ))}
         </ul>
       )}
+      {(page ? page.more : count(group) > rows.length) ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className={TOUCH_BUTTON}
+          disabled={page?.busy}
+          onClick={page ? page.more : () => setVisible((count) => count + INCIDENT_PAGE_SIZE)}
+        >
+          {t("list.showMore")}
+        </Button>
+      ) : null}
     </div>
   )
 }

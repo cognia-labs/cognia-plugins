@@ -8,7 +8,7 @@ import manifestJson from "../plugin.json"
 import type { SreTimelineDraft, SreValidationResult } from "./evidence"
 import type { SreLogFilter, SreMetricFilter, SreTraceFilter } from "./providers/types"
 import { createSreRuntime, type SreRuntime } from "./runtime"
-import { notifySreToolActivity } from "./panel-runtime"
+import { notifySreToolActivity, selectedSreIncident, type SreToolActivity } from "./panel-runtime"
 
 const TOOL_DEFINITIONS: PluginToolDef[] = manifestJson.tools
 
@@ -49,11 +49,15 @@ export function createSreTools(
   runtime: SreRuntime = createSreRuntime(),
   lifecycleSignal?: AbortSignal
 ): PluginToolRegistration[] {
-  const handlers: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
+  const queried = new Map<string, Set<string>>()
+  const handlers: Record<
+    string,
+    (args: Record<string, unknown>, ids: Set<string>) => Promise<unknown>
+  > = {
     sre_query_logs: (args) => runtime.queryLogs(asLogFilter(args)),
     sre_query_trace: (args) => runtime.queryTrace(asTraceFilter(args)),
     sre_query_metrics: (args) => runtime.queryMetrics(asMetricFilter(args)),
-    sre_validate_timeline: (args) => runtime.validateTimeline(asTimelineDraft(args)),
+    sre_validate_timeline: (args, ids) => runtime.validateTimeline(asTimelineDraft(args), [...ids]),
   }
 
   return TOOL_DEFINITIONS.map((definition) => {
@@ -64,8 +68,14 @@ export function createSreTools(
       definition,
       execute: async (args, toolCtx) => {
         assertActive(toolCtx, lifecycleSignal)
-        const result = await handler(args)
-        publishActivity(definition.name, args, result)
+        const sessionId = toolCtx.sessionId
+        const incidentId = selectedSreIncident(sessionId)
+        const key = JSON.stringify([sessionId, incidentId])
+        const ids = queried.get(key) ?? new Set<string>()
+        queried.set(key, ids)
+        const result = await handler(args, ids)
+        assertActive(toolCtx, lifecycleSignal)
+        publishActivity(definition.name, args, result, { sessionId, incidentId }, ids)
         return result
       },
     })
@@ -78,9 +88,16 @@ export function createSreTools(
  * Queries publish their evidence ids. Timeline validation also publishes the
  * exact draft and verdict so the panel can offer them for explicit adoption.
  */
-function publishActivity(tool: string, args: Record<string, unknown>, result: unknown): void {
+function publishActivity(
+  tool: string,
+  args: Record<string, unknown>,
+  result: unknown,
+  scope: Pick<SreToolActivity, "sessionId" | "incidentId">,
+  ids: Set<string>
+): void {
   if (tool === "sre_validate_timeline") {
     notifySreToolActivity({
+      ...scope,
       tool,
       evidenceIds: [],
       at: new Date().toISOString(),
@@ -91,9 +108,12 @@ function publishActivity(tool: string, args: Record<string, unknown>, result: un
   }
   const evidenceIds = (result as { evidenceIds?: unknown } | null)?.evidenceIds
   if (!Array.isArray(evidenceIds)) return
+  const fetched = evidenceIds.filter((id): id is string => typeof id === "string")
+  for (const id of fetched) ids.add(id)
   notifySreToolActivity({
+    ...scope,
     tool,
-    evidenceIds: evidenceIds.filter((id): id is string => typeof id === "string"),
+    evidenceIds: fetched,
     at: new Date().toISOString(),
   })
 }

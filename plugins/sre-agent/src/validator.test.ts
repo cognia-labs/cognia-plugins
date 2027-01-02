@@ -2,6 +2,64 @@ import { LOG_EVIDENCE, METRIC_EVIDENCE } from "./fixtures"
 import { validateTimelineDraft } from "./validator"
 
 describe("validateTimelineDraft", () => {
+  const check = (time: string, event: string, evidenceIds = ["log_004"], component = "gateway") =>
+    validateTimelineDraft(
+      {
+        rows: [
+          {
+            time,
+            event,
+            component,
+            signals: [],
+            flags: [],
+            confidence: 0.9,
+            sources: ["logs"],
+            evidenceIds,
+          },
+        ],
+      },
+      LOG_EVIDENCE
+    )
+  it.each(["provider fallback", "任务已切换至备用服务"])(
+    "requires one record supporting the event, component and instant for %s",
+    (event) => {
+      const ids = ["log_001", "log_003", "log_004"]
+      expect(check("12:02:54.312", event, ids).ok).toBe(true)
+      expect(check("12:02:09.113", event, ids).issues.map((e) => e.code)).toContain(
+        "row.event_unsupported"
+      )
+      expect(check("12:02:54.312", event, ids, "provider").issues.map((e) => e.code)).toContain(
+        "row.component_unsupported"
+      )
+    }
+  )
+  it.each(["12:02:54", "12:02:54.312", "2026-08-04T20:02:54.312+08:00"])(
+    "matches English and Chinese fallback evidence at %s",
+    (time) => {
+      expect(check(time, "provider fallback").ok).toBe(true)
+      expect(check(time, "任务已切换至备用服务").ok).toBe(true)
+      expect(check(time, "数据库已被覆盖").issues.map((e) => e.code)).toEqual([
+        "row.event_unsupported",
+      ])
+    }
+  )
+  it.each(["00:00:00", "12:02:54.313", "2026-08-03T12:02:54Z"])(
+    "separates timestamp conflicts from semantic support at %s",
+    (time) => {
+      expect(check(time, "provider fallback").issues.map((e) => e.code)).toEqual([
+        "row.time_conflict",
+      ])
+    }
+  )
+  it.each(["25:30:00", "2026-08-04T12:02:54", ""])(
+    "rejects invalid or ambiguous times %s",
+    (time) => {
+      expect(check(time, "provider fallback").issues.map((e) => e.code)).toEqual([
+        "row.time_invalid",
+      ])
+    }
+  )
+
   it("rejects an empty timeline and malformed rows", () => {
     const empty = validateTimelineDraft({ rows: [] }, LOG_EVIDENCE)
     const malformed = validateTimelineDraft({ rows: [null as never] }, LOG_EVIDENCE)

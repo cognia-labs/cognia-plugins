@@ -70,6 +70,43 @@ describe("createSreTools", () => {
     expect(validation).toMatchObject({ ok: true })
   })
 
+  it("keeps evidence and activity attached to the originating session", async () => {
+    const runtime = createSreRuntime()
+    setSrePanelRuntime({
+      runtime,
+      dexie: null,
+      contextPanels: { setBadge: () => true },
+      confirm: async () => true,
+    })
+    const tools = createSreTools(runtime)
+    const a = context({ sessionId: "chat-a" })
+    const b = context({ sessionId: "chat-b" })
+    await tools[0].execute(
+      { environment: "prod", startTime: FIXTURE_START, endTime: FIXTURE_END, ids: ["log_004"] },
+      a
+    )
+    const draft = {
+      rows: [
+        {
+          time: "12:02:54",
+          component: "gateway",
+          event: "fallback",
+          signals: [],
+          flags: [],
+          confidence: 0.8,
+          evidenceIds: ["log_004"],
+          sources: ["logs"],
+        },
+      ],
+    }
+    expect(await tools[3].execute(draft, b)).toMatchObject({
+      ok: false,
+      issues: expect.arrayContaining([expect.objectContaining({ code: "row.evidence_unknown" })]),
+    })
+    expect(await tools[3].execute(draft, a)).toMatchObject({ ok: true })
+    expect(recentSreToolActivity().map((e) => e.sessionId)).toEqual(["chat-a", "chat-b", "chat-a"])
+  })
+
   it("publishes a validated timeline for explicit adoption by the panel", async () => {
     const runtime = createSreRuntime()
     setSrePanelRuntime({

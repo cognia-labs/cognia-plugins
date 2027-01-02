@@ -1,4 +1,10 @@
-import { EXPECTED_TIMELINE, FIXTURE_END, FIXTURE_START, FIXTURE_TRACE_ID } from "./fixtures"
+import {
+  EXPECTED_TIMELINE,
+  LOG_EVIDENCE,
+  FIXTURE_END,
+  FIXTURE_START,
+  FIXTURE_TRACE_ID,
+} from "./fixtures"
 import { createSreRuntime, defaultIncidentWindow } from "./runtime"
 import type { SreLogProvider } from "./providers/types"
 
@@ -170,6 +176,36 @@ describe("SRE mock runtime", () => {
     expect(valid).toEqual({ ok: true, issues: [], evidenceCount: 13 })
   })
 
+  it("restores only pinned fixture evidence within the incident's window after reactivation", async () => {
+    const rt = runtime()
+    const QUERY = { environment: "prod", ...defaultIncidentWindow() }
+    const ids = await rt.restoreEvidence({
+      ...QUERY,
+      ids: ["log_004", "span_002", "metric_001", "missing"],
+    })
+    expect(ids.sort()).toEqual(["log_004", "metric_001", "span_002"])
+    const row = {
+      time: "12:02:54",
+      component: "gateway",
+      event: "fallback",
+      signals: [],
+      flags: [],
+      confidence: 0.9,
+      evidenceIds: ["log_004"],
+      sources: ["logs" as const],
+    }
+    expect((await rt.validateTimeline({ rows: [row] }, ids)).ok).toBe(true)
+    expect((await rt.validateTimeline({ rows: [row] }, [])).ok).toBe(false)
+    expect(
+      await rt.restoreEvidence({
+        ...QUERY,
+        startTime: "2026-08-05T12:00:00Z",
+        endTime: "2026-08-05T12:10:00Z",
+        ids: ["log_004", "span_002", "metric_001"],
+      })
+    ).toEqual([])
+  })
+
   it("validates every row in the checked-in golden incident timeline", async () => {
     const rt = runtime()
     await rt.queryLogs({
@@ -188,7 +224,7 @@ describe("SRE mock runtime", () => {
     const result = await rt.validateTimeline({
       rows: EXPECTED_TIMELINE.map((row) => ({
         ...row,
-        time: FIXTURE_START,
+        time: LOG_EVIDENCE.find((entry) => entry.id === row.evidenceIds[0])!.time!,
         signals: [],
         sources: [
           ...new Set(

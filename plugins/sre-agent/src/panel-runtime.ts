@@ -34,6 +34,8 @@ export interface SrePanelRuntime {
 
 export interface SreToolActivity {
   tool: string
+  sessionId?: string
+  incidentId?: string
   evidenceIds: string[]
   at: string
   timelineDraft?: SreTimelineDraft
@@ -45,6 +47,25 @@ const ACTIVITY_LIMIT = 50
 
 let current: SrePanelRuntime | null = null
 let activity: SreToolActivity[] = []
+const selections = new Map<symbol, { sessionId: string; incidentId: string }>()
+
+export function selectSreIncident(sessionId: string, incidentId: string) {
+  const key = Symbol()
+  selections.set(key, { sessionId, incidentId })
+  return () => {
+    selections.delete(key)
+  }
+}
+
+export function selectedSreIncident(sessionId: string | undefined) {
+  const ids = new Set(
+    [...selections.values()]
+      .filter((entry) => entry.sessionId === sessionId)
+      .map((entry) => entry.incidentId)
+  )
+  return ids.size === 1 ? [...ids][0] : undefined
+}
+
 const listeners = new Set<(latest: readonly SreToolActivity[]) => void>()
 
 export function setSrePanelRuntime(next: SrePanelRuntime): void {
@@ -55,6 +76,7 @@ export function clearSrePanelRuntime(): void {
   current = null
   activity = []
   listeners.clear()
+  selections.clear()
 }
 
 export function peekSrePanelRuntime(): SrePanelRuntime | null {

@@ -233,3 +233,13 @@ describe("createFixtureProvider", () => {
     expect(patterns.every((pattern) => pattern.changeRatio === 0)).toBe(true)
   })
 })
+
+it("restores only the pinned log, trace and metric IDs", async () => {
+  const provider = createFixtureProvider()
+  const rows = await provider.restoreEvidence!({
+    ...WINDOW,
+    environment: "prod",
+    ids: ["log_004", "span_002", "metric_001"],
+  })
+  expect(rows.map((row) => row.id)).toEqual(["log_004", "span_002", "metric_001"])
+})

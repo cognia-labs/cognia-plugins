@@ -53,6 +53,10 @@ describe("ConclusionCard", () => {
       "Fix the validation problems first.",
       applyValidation(applyTimeline(base(), { rows: [ROW] }, "n"), FAIL, "n"),
     ],
+    [
+      "Pin every cited item before concluding.",
+      applyValidation(applyTimeline(base(), { rows: [ROW] }, "n"), PASS, "n"),
+    ],
     ["This incident is already closed.", dismissIncident(base(), "n")],
   ])("shows the button disabled with the reason: %s", (reason, incident) => {
     render(<ConclusionCard incident={incident} onConclude={jest.fn()} />)
@@ -62,7 +66,11 @@ describe("ConclusionCard", () => {
 
   it("enables the button and reports no blocker once the check passes", async () => {
     const onConclude = jest.fn()
-    const ready = applyValidation(applyTimeline(base(), { rows: [ROW] }, "n"), PASS, "n")
+    const ready = applyValidation(
+      applyTimeline({ ...base(), evidenceIds: ROW.evidenceIds }, { rows: [ROW] }, "n"),
+      PASS,
+      "n"
+    )
     render(<ConclusionCard incident={ready} onConclude={onConclude} />)
 
     expect(screen.queryByTestId("sre-conclude-blocked")).not.toBeInTheDocument()

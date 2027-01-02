@@ -1,8 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import "fake-indexeddb/auto"
+import Dexie from "dexie"
+import manifest from "../../plugin.json"
 
 let bridge: {
   runtime: unknown
@@ -15,6 +18,7 @@ let activity: unknown[] = []
 
 jest.mock("../panel-runtime", () => ({
   peekSrePanelRuntime: () => bridge,
+  selectSreIncident: () => () => undefined,
   recentSreToolActivity: () => activity,
   subscribeSreToolActivity: (listener: (latest: unknown[]) => void) => {
     activityListeners.add(listener)
@@ -58,6 +62,7 @@ function stubRuntime(overrides: Record<string, unknown> = {}) {
       dataSource: "demo-corpus",
     }),
     resolveEvidenceIds: (ids: string[]) => ids,
+    restoreEvidence: async ({ ids }: { ids: string[] }) => ids,
     validateTimeline: async () => ({ ok: true, issues: [], evidenceCount: 1 }),
     ...overrides,
   }
@@ -66,8 +71,18 @@ function stubRuntime(overrides: Record<string, unknown> = {}) {
 function fakeDexie(rows: SreIncident[] = []) {
   const store = new Map(rows.map((row) => [row.id, row]))
   return {
+    rawDb: () => ({
+      transaction: async (_mode: string, _table: string, run: () => Promise<unknown>) => run(),
+    }),
     table: () => ({
       toArray: async () => [...store.values()],
+      count: async () => store.size,
+      where: () => ({
+        aboveOrEqual: () => ({ count: async () => store.size }),
+        anyOf: (ids: string[]) => ({
+          toArray: async () => [...store.values()].filter((r) => ids.includes(r.sessionId!)),
+        }),
+      }),
       put: async (row: SreIncident) => {
         store.set(row.id, row)
       },
@@ -119,6 +134,20 @@ beforeEach(() => {
 describe("activityForIncident / unpinnedAgentEvidence", () => {
   const opened = incident({ createdAt: "2026-08-04T12:10:00.000Z", evidenceIds: ["log_001"] })
 
+  it("never offers activity bound to another conversation or another incident", () => {
+    const row = {
+      tool: "sre_query_logs",
+      sessionId: "sess_1",
+      evidenceIds: ["log_004"],
+      at: "2026-08-04T12:11:00.000Z",
+    }
+    const entries = [
+      { ...row, sessionId: "sess_2" },
+      { ...row, incidentId: "other" },
+      { ...row, incidentId: opened.id },
+    ]
+    expect(activityForIncident(entries, opened)).toEqual([entries[2]])
+  })
   it("ignores activity that predates the incident", () => {
     const rows = [
       { tool: "sre_query_logs", evidenceIds: ["log_000"], at: "2026-08-04T12:09:00.000Z" },
@@ -184,9 +213,9 @@ describe("IncidentPanel", () => {
       dexie: {
         table: () => ({
           ...table,
-          toArray: async () => {
+          count: async () => {
             if (fail) throw new Error("quota")
-            return table.toArray()
+            return table.count()
           },
         }),
       },
@@ -223,6 +252,60 @@ describe("IncidentPanel", () => {
     })
     renderPanel()
     await waitFor(() => expect(bridge?.contextPanels.setBadge).toHaveBeenCalledWith("incidents", 1))
+  })
+
+  it("reads only the next visible page, keeps exact totals and opens a second-page incident", async () => {
+    const db = new Dexie("sre-panel-page")
+    db.version(1).stores({ incidents: manifest.dexie.tables[0].schema })
+    const table = db.table<SreIncident, string>("incidents")
+    const rows = Array.from({ length: 105 }, (_, i) =>
+      incident({
+        id: "row-" + String(i).padStart(3, "0"),
+        title: "ticket " + i,
+        sessionId: i >= 85 ? "elsewhere" : i % 2 ? "" : "sess_1",
+        status:
+          i < 55 ? "investigating" : i < 65 ? "unconfirmed" : i < 75 ? "resolved" : "dismissed",
+      })
+    )
+    try {
+      await table.bulkPut(rows)
+      const read = jest.fn((row: SreIncident) => row)
+      table.hook("reading", read)
+      bridge = makeBridge({ dexie: { table: () => table, rawDb: () => db } })
+      const view = renderPanel()
+      await screen.findByRole("button", { name: "Open 55" })
+      expect(screen.getAllByTestId("sre-incident-row")).toHaveLength(20)
+      expect(read).toHaveBeenCalledTimes(20)
+      expect(bridge.contextPanels.setBadge).toHaveBeenLastCalledWith("incidents", 55)
+      await userEvent.click(screen.getByRole("button", { name: "Show more incidents" }))
+      await screen.findByText("ticket 39")
+      expect(read).toHaveBeenCalledTimes(40)
+      await userEvent.click(screen.getByText("ticket 34"))
+      expect(screen.getByTestId("sre-incident-title")).toHaveTextContent("ticket 34")
+      await userEvent.click(screen.getByRole("button", { name: "All incidents" }))
+      await table.put(
+        incident({
+          id: "earlier",
+          title: "new ahead of cursor",
+          updatedAt: "2026-08-04T12:11:00.000Z",
+        })
+      )
+      await userEvent.click(screen.getByRole("button", { name: "Show more incidents" }))
+      await screen.findByText("ticket 54")
+      expect(screen.queryByRole("button", { name: "Show more incidents" })).toBeNull()
+      expect(screen.getByRole("button", { name: "Open 56" })).toBeInTheDocument()
+      expect(read).toHaveBeenCalledTimes(55)
+      await userEvent.click(await screen.findByRole("button", { name: "Closed 20" }))
+      await screen.findByText("ticket 84")
+      expect(screen.queryByText("ticket 34")).toBeNull()
+      expect(screen.getByRole("button", { name: "Needs confirmation 10" })).toBeInTheDocument()
+      expect(
+        screen.getAllByTestId("sre-incident-row").map((row) => row.textContent?.split("prod")[0])
+      ).toEqual(Array.from({ length: 20 }, (_, i) => "ticket " + (i + 65)))
+      view.unmount()
+    } finally {
+      await db.delete()
+    }
   })
 
   it("opens an incident from what the person describes and persists it", async () => {
@@ -274,6 +357,76 @@ describe("IncidentPanel", () => {
     await userEvent.click(screen.getByTestId("sre-create-submit"))
     await waitFor(() => expect(dexie.store.size).toBe(2))
   })
+
+  it.each(["dismiss", "delete"])("does not let a late log pin undo %s", async (action) => {
+    let release!: (value: { evidenceIds: string[] }) => void
+    const queryLogs = jest.fn(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    activity = [
+      {
+        tool: "sre_query_logs",
+        evidenceIds: ["log_003"],
+        sessionId: "sess_1",
+        incidentId: "inc_1",
+        at: "2026-08-04T12:20:00.000Z",
+      },
+    ]
+    const dexie = fakeDexie([incident()])
+    bridge = makeBridge({ runtime: stubRuntime({ queryLogs }), dexie })
+    renderPanel()
+    await userEvent.click(await screen.findByTestId("sre-incident-row"))
+    await userEvent.click(screen.getByTestId("sre-pin-agent-evidence"))
+    await waitFor(() => expect(queryLogs).toHaveBeenCalled())
+    await userEvent.click(screen.getByTestId(`sre-${action}`))
+    const expected = action === "delete" ? undefined : "dismissed"
+    await waitFor(() => expect(dexie.store.get("inc_1")?.status).toBe(expected))
+    await act(async () => release({ evidenceIds: ["log_003"] }))
+    expect(dexie.store.get("inc_1")?.status).toBe(expected)
+    expect(screen.queryByTestId("sre-dismiss")).not.toBeInTheDocument()
+  })
+
+  it.each(["dismiss", "delete", "draft"])(
+    "does not store a manual validation after a concurrent %s",
+    async (action) => {
+      let release!: (value: { ok: boolean; issues: unknown[]; evidenceCount: number }) => void
+      const validateTimeline = jest.fn(
+        () =>
+          new Promise((resolve) => {
+            release = resolve
+          })
+      )
+      const original = incident({
+        evidenceIds: ["log_004"],
+        timeline: [
+          {
+            time: "12:02:54",
+            component: "gateway",
+            event: "fallback",
+            signals: [],
+            flags: [],
+            confidence: 0.8,
+            sources: ["logs"],
+            evidenceIds: ["log_004"],
+          },
+        ],
+      })
+      const dexie = fakeDexie([original])
+      bridge = makeBridge({ runtime: stubRuntime({ validateTimeline }), dexie })
+      renderPanel()
+      await userEvent.click(await screen.findByTestId("sre-incident-row"))
+      await userEvent.click(screen.getByTestId("sre-timeline-validate"))
+      await waitFor(() => expect(validateTimeline).toHaveBeenCalled())
+      if (action === "draft") dexie.store.set("inc_1", { ...original, timeline: [] })
+      else await userEvent.click(screen.getByTestId(`sre-${action}`))
+      const prior = dexie.store.get("inc_1")
+      await act(async () => release({ ok: true, issues: [], evidenceCount: 1 }))
+      expect(dexie.store.get("inc_1")).toEqual(prior)
+    }
+  )
 
   it("fetches evidence before pinning it, so the validator can resolve the ids", async () => {
     const queryLogs = jest.fn(async ({ ids }: { ids?: string[] }) => ({
@@ -374,6 +527,80 @@ describe("IncidentPanel", () => {
     expect(dexie.store.get("inc_1")?.validation?.ok).toBe(true)
   })
 
+  it("rechecks an explicitly adopted draft against the incident's pins", async () => {
+    const draft = {
+      rows: [
+        {
+          time: "12:02:54",
+          component: "gateway",
+          event: "fallback",
+          signals: [],
+          flags: [],
+          confidence: 0.8,
+          sources: ["logs"],
+          evidenceIds: ["log_004"],
+        },
+      ],
+    }
+    activity = [
+      {
+        tool: "sre_validate_timeline",
+        at: "2026-08-04T12:20:00.000Z",
+        evidenceIds: [],
+        timelineDraft: draft,
+        validation: { ok: true, issues: [], evidenceCount: 1 },
+      },
+    ]
+    const dexie = fakeDexie([incident()])
+    const validateTimeline = jest.fn(async () => ({
+      ok: false,
+      issues: [{ code: "row.evidence_unknown", evidenceId: "log_004", message: "missing" }],
+      evidenceCount: 0,
+    }))
+    bridge = makeBridge({ dexie, runtime: stubRuntime({ validateTimeline }) })
+    renderPanel()
+    await userEvent.click(await screen.findByTestId("sre-incident-row"))
+    await userEvent.click(screen.getByTestId("sre-apply-agent-timeline"))
+    await waitFor(() => expect(dexie.store.get("inc_1")?.validation?.ok).toBe(false))
+    expect(validateTimeline).toHaveBeenCalledWith(expect.objectContaining(draft), [])
+  })
+
+  it("restores persisted evidence before enabling a conclusion and rejects unavailable references", async () => {
+    const timeline = [
+      {
+        time: "12:02:54",
+        component: "gateway",
+        event: "fallback",
+        signals: [],
+        flags: [],
+        confidence: 0.8,
+        sources: ["logs" as const],
+        evidenceIds: ["log_004"],
+      },
+    ]
+    const dexie = fakeDexie([
+      incident({
+        timeline,
+        evidenceIds: ["log_004"],
+        validation: { ok: true, issues: [], evidenceCount: 1 },
+      }),
+    ])
+    const restoreEvidence = jest.fn(async () => [])
+    const validateTimeline = jest.fn(async () => ({
+      ok: false,
+      issues: [{ code: "row.evidence_unknown", evidenceId: "log_004", message: "missing" }],
+      evidenceCount: 0,
+    }))
+    bridge = makeBridge({ dexie, runtime: stubRuntime({ restoreEvidence, validateTimeline }) })
+    renderPanel()
+    await userEvent.click(await screen.findByTestId("sre-incident-row"))
+    expect(restoreEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({ ids: ["log_004"], ...WINDOW })
+    )
+    expect(validateTimeline).toHaveBeenCalledWith(expect.objectContaining({ rows: timeline }), [])
+    expect(screen.getByTestId("sre-conclude")).toBeDisabled()
+  })
+
   it("reports agent activity honestly when there has been none", async () => {
     bridge = makeBridge({ dexie: fakeDexie([incident()]) })
     renderPanel()
@@ -382,6 +609,100 @@ describe("IncidentPanel", () => {
 
     expect(screen.getByTestId("sre-agent-activity")).toHaveTextContent("No agent activity yet")
     expect(screen.queryByTestId("sre-pin-agent-evidence")).not.toBeInTheDocument()
+  })
+
+  it("does not recreate an incident deleted by a second panel", async () => {
+    const db = new Dexie("sre-panels-conflict")
+    db.version(1).stores({ incidents: manifest.dexie.tables[0].schema })
+    const table = db.table<SreIncident, string>("incidents")
+    try {
+      await table.put(incident())
+      bridge = makeBridge({ dexie: { table: () => table, rawDb: () => db } })
+      const first = renderPanel()
+      const second = render(<IncidentPanel workbenchInstanceId="peer" resource={RESOURCE} active />)
+      const left = within(first.container)
+      const right = within(second.container)
+      await userEvent.click(await left.findByText("gateway upstream timeout"))
+      await userEvent.click(await right.findByText("gateway upstream timeout"))
+      await userEvent.click(left.getByRole("button", { name: "Delete incident" }))
+      await waitFor(async () => expect(await table.get("inc_1")).toBeUndefined())
+      await userEvent.click(right.getByRole("button", { name: "Dismiss" }))
+      await act(async () => Promise.resolve())
+      expect(await table.get("inc_1")).toBeUndefined()
+      expect(await right.findByRole("alert")).toHaveTextContent("changed or deleted")
+      await waitFor(() => expect(right.queryByText("gateway upstream timeout")).toBeNull())
+      first.unmount()
+      second.unmount()
+    } finally {
+      await db.delete()
+    }
+  })
+
+  it.each([
+    ["Dismiss", "investigating", null],
+    ["Investigate", "unconfirmed", "Needs confirmation 1"],
+    ["Reopen", "dismissed", "Closed 1"],
+    ["Accept conclusion", "investigating", null],
+  ] as const)(
+    "preserves a peer's same-timestamp edit when choosing %s",
+    async (action, status, filter) => {
+      const before = incident({
+        status,
+        ...(action === "Accept conclusion"
+          ? {
+              timeline: [
+                {
+                  time: "12:02:54",
+                  component: "gateway",
+                  event: "fallback",
+                  signals: [],
+                  flags: [],
+                  confidence: 0.8,
+                  sources: ["logs" as const],
+                  evidenceIds: ["log_004"],
+                },
+              ],
+              evidenceIds: ["log_004"],
+              validation: { ok: true, issues: [], evidenceCount: 1 },
+            }
+          : {}),
+      })
+      const dexie = fakeDexie([before])
+      bridge = makeBridge({ dexie })
+      renderPanel()
+      if (filter) await userEvent.click(await screen.findByRole("button", { name: filter }))
+      await userEvent.click(await screen.findByText(before.title))
+      const button = await screen.findByRole("button", { name: action })
+      await waitFor(() => expect(button).toBeEnabled())
+      const peer = { ...before, title: "updated by another panel" }
+      dexie.store.set(before.id, peer)
+      await userEvent.click(button)
+      expect(dexie.store.get(before.id)).toEqual(peer)
+      expect(await screen.findByText(peer.title)).toBeInTheDocument()
+      expect(screen.getByRole("alert")).toHaveTextContent("changed or deleted")
+    }
+  )
+
+  it("does not delete evidence added while the confirmation was open", async () => {
+    const before = incident()
+    const dexie = fakeDexie([before])
+    let release!: (confirmed: boolean) => void
+    const confirm = jest.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve
+        })
+    )
+    bridge = makeBridge({ dexie, confirm })
+    renderPanel()
+    await userEvent.click(await screen.findByText(before.title))
+    await userEvent.click(screen.getByRole("button", { name: "Delete incident" }))
+    expect(confirm).toHaveBeenCalledTimes(1)
+    const updated = { ...before, evidenceIds: ["log_001"] }
+    dexie.store.set(before.id, updated)
+    await act(async () => release(true))
+    expect(dexie.store.get(before.id)).toEqual(updated)
+    expect(await screen.findByRole("alert")).toHaveTextContent("changed or deleted")
   })
 
   it("offers dismiss on an open incident and reopen once it is closed", async () => {
@@ -432,6 +753,7 @@ describe("IncidentPanel", () => {
     const table = dexie.table()
     bridge = makeBridge({
       dexie: {
+        ...dexie,
         table: () => ({
           ...table,
           delete: async () => {

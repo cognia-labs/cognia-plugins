@@ -1,3 +1,4 @@
+import { selectSreIncident, selectedSreIncident } from "./panel-runtime"
 import type { PluginDexieAPI } from "@cognia/plugin-sdk"
 import type { SreRuntime } from "./runtime"
 import {
@@ -70,4 +71,16 @@ describe("panel runtime bridge", () => {
     notifySreToolActivity(activity(2))
     expect(seen).toEqual([1])
   })
+})
+
+it("associates new activity only when the session has one active selection", () => {
+  const first = selectSreIncident("chat-a", "first")
+  expect(selectedSreIncident("chat-a")).toBe("first")
+  expect(selectedSreIncident("chat-b")).toBeUndefined()
+  const second = selectSreIncident("chat-a", "second")
+  expect(selectedSreIncident("chat-a")).toBeUndefined()
+  second()
+  expect(selectedSreIncident("chat-a")).toBe("first")
+  first()
+  expect(selectedSreIncident("chat-a")).toBeUndefined()
 })

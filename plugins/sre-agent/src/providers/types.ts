@@ -165,6 +165,7 @@ export interface SreLogProvider {
   fetchMetrics(filter: SreMetricFilter): Promise<SreMetricEvidence[]>
   /** Evidence in scope regardless of window — runbooks today. */
   ambientEvidence(): SreEvidence[]
+  restoreEvidence?(filter: SreLogFilter & { ids: string[] }): Promise<SreEvidence[]>
   histogram(filter: SreLogFilter, bucketCount: number): Promise<SreHistogramBucket[]>
   patterns(filter: SreLogFilter, baseline?: SreTimeRange): Promise<SreLogPattern[]>
   facets(filter: SreLogFilter, fields: readonly string[], limit: number): Promise<SreFacet[]>

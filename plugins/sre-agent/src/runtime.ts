@@ -82,7 +82,11 @@ export interface SreRuntime {
   patterns(input: SreQueryLogsInput, baseline?: SreTimeRange): Promise<SreLogPattern[]>
   facets(input: SreQueryLogsInput, fields: readonly string[], limit?: number): Promise<SreFacet[]>
   sources(): Promise<SreIngestSource[]>
-  validateTimeline(input: SreTimelineDraft): Promise<SreValidationResult>
+  validateTimeline(
+    input: SreTimelineDraft,
+    allowedIds?: readonly string[]
+  ): Promise<SreValidationResult>
+  restoreEvidence(input: SreLogFilter & { ids: string[] }): Promise<string[]>
   resolveEvidenceIds(ids: readonly string[]): string[]
   evidenceSnapshot(): SreEvidence[]
 }
@@ -247,7 +251,19 @@ export function createSreRuntime(provider: SreLogProvider = createFixtureProvide
       }))
     },
 
-    validateTimeline: async (input) => validateTimelineDraft(input, evidencePool.values()),
+    validateTimeline: async (input, allowedIds) => {
+      const scoped = allowedIds
+        ?.map((id) => evidencePool.get(id))
+        .filter((record): record is SreEvidence => !!record)
+      return validateTimelineDraft(input, scoped ?? evidencePool.values())
+    },
+
+    restoreEvidence: async (input) => {
+      assertWindow(input)
+      if (!input.ids.length) return []
+      if (!provider.restoreEvidence) return input.ids.filter((id) => evidencePool.has(id))
+      return remember(await provider.restoreEvidence(input)).evidenceIds
+    },
 
     resolveEvidenceIds: (ids) => ids.filter((id) => evidencePool.has(id)),
 

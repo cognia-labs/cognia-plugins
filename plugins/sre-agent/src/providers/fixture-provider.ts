@@ -260,6 +260,19 @@ export function createFixtureProvider(): SreLogProvider {
     },
 
     ambientEvidence: (): SreEvidence[] => [...RUNBOOK_EVIDENCE],
+    restoreEvidence: async (filter) => {
+      const ids = new Set(filter.ids)
+      const overlaps = (start: string, end: string) =>
+        rangesOverlap(start, end, filter.startTime, filter.endTime)
+      return [
+        ...filterFixtureLogs(filter),
+        ...TRACE_EVIDENCE.filter((span) =>
+          overlaps(span.startTime, span.endTime ?? span.startTime)
+        ),
+        ...METRIC_EVIDENCE.filter((metric) => overlaps(...metric.timeRange)),
+        ...RUNBOOK_EVIDENCE,
+      ].filter((record) => ids.has(record.id))
+    },
 
     histogram: async (filter, bucketCount) =>
       bucketLogs(filterFixtureLogs(filter), filter, bucketCount),
