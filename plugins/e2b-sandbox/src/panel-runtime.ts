@@ -21,7 +21,7 @@ export interface E2BConnectionStatus {
   /** "cloud" when no domain/apiUrl override is configured. */
   kind: "cloud" | "custom"
   /** Where the API key lives right now. */
-  apiKey: "keyring" | "pending" | "missing"
+  apiKey: "keyring" | "pending" | "missing" | "unavailable"
 }
 
 export interface E2BPanelRuntime {

@@ -38,7 +38,7 @@ function sandbox(id: string) {
 
 function runtimeWith(
   pool: E2BSandboxPool,
-  apiKey: "keyring" | "pending" | "missing" = "keyring",
+  apiKey: "keyring" | "pending" | "missing" | "unavailable" = "keyring",
   provisioningAvailable = false
 ): E2BPanelRuntime {
   return {
@@ -73,6 +73,16 @@ describe("SandboxesPanel", () => {
       /Inactive in this build/
     )
     expect(screen.getByText("No live E2B workspaces")).toBeInTheDocument()
+    expect(screen.getByText(/MCP preset listed/i)).toHaveTextContent(/connection unverified/i)
+    expect(screen.getByText(/Workspace creation is unavailable/i)).toBeVisible()
+    expect(screen.queryByText(/The MCP preset still works/)).toBeNull()
+  })
+
+  it("announces an unreadable keyring without asking for a replacement key", () => {
+    setE2BPanelRuntime(runtimeWith(new E2BSandboxPool(), "unavailable"))
+    render(<SandboxesPanel {...PROPS} />)
+    expect(screen.getByRole("status")).toHaveTextContent(/keyring unavailable.*check access/i)
+    expect(screen.queryByText(/No API key/)).not.toBeInTheDocument()
   })
 
   it("drops the inactive label once provisioning is available", () => {

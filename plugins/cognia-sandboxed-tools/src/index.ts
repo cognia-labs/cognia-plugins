@@ -64,6 +64,9 @@ export const SANDBOX_FILE_TOOL_TIMEOUT_MS = 300_000
 export const SANDBOX_FILE_TOOL_MAX_TIMEOUT_SECONDS = 120
 const SANDBOX_FILE_TOOL_DEFAULT_TIMEOUT_SECONDS = 60
 
+const BACKEND_REQUIREMENT =
+  " Requires an active sandbox backend on the executing Host. A missing backend refuses the call."
+
 const SANDBOX_BASH_DESCRIPTION =
   "Execute a shell command inside an OS-level sandbox (sandbox-exec on macOS, bwrap on " +
   "Linux, or the session's E2B microVM when that tier is active). Reads / writes are " +
@@ -825,7 +828,7 @@ export function buildSandboxedTools(sandbox: SandboxAPI): PluginToolRegistration
       name: TOOL_SANDBOX_BASH,
       definition: {
         name: TOOL_SANDBOX_BASH,
-        description: SANDBOX_BASH_DESCRIPTION,
+        description: SANDBOX_BASH_DESCRIPTION + BACKEND_REQUIREMENT,
         category: "automation",
         requiresApproval: true,
         timeoutMs: SANDBOX_BASH_TIMEOUT_MS,
@@ -837,7 +840,7 @@ export function buildSandboxedTools(sandbox: SandboxAPI): PluginToolRegistration
       name: TOOL_SANDBOX_EDIT,
       definition: {
         name: TOOL_SANDBOX_EDIT,
-        description: SANDBOX_EDIT_DESCRIPTION,
+        description: SANDBOX_EDIT_DESCRIPTION + BACKEND_REQUIREMENT,
         category: "automation",
         requiresApproval: true,
         timeoutMs: SANDBOX_FILE_TOOL_TIMEOUT_MS,
@@ -849,7 +852,7 @@ export function buildSandboxedTools(sandbox: SandboxAPI): PluginToolRegistration
       name: TOOL_SANDBOX_WRITE,
       definition: {
         name: TOOL_SANDBOX_WRITE,
-        description: SANDBOX_WRITE_DESCRIPTION,
+        description: SANDBOX_WRITE_DESCRIPTION + BACKEND_REQUIREMENT,
         category: "automation",
         requiresApproval: true,
         timeoutMs: SANDBOX_FILE_TOOL_TIMEOUT_MS,
@@ -861,7 +864,7 @@ export function buildSandboxedTools(sandbox: SandboxAPI): PluginToolRegistration
       name: TOOL_SANDBOX_TEXT_EDITOR,
       definition: {
         name: TOOL_SANDBOX_TEXT_EDITOR,
-        description: SANDBOX_TEXT_EDITOR_DESCRIPTION,
+        description: SANDBOX_TEXT_EDITOR_DESCRIPTION + BACKEND_REQUIREMENT,
         category: "automation",
         requiresApproval: true,
         timeoutMs: SANDBOX_FILE_TOOL_TIMEOUT_MS,

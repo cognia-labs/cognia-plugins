@@ -38,6 +38,17 @@ describe("ripgrep-tools manifest", () => {
     expect(locales["zh-CN"][tool.descriptionKey!]).toMatch(/[\u4e00-\u9fff]/)
   })
 
+  it("publishes the byte limit and reports only complete events after truncation", () => {
+    expect(tool.maxOutputBytes).toBe(500_000)
+    expect(tool.outputParse).toBe("lines")
+    for (const locale of Object.values(manifest.i18n.locales)) {
+      const description = locale["cliTools.ripgrep_search.description"]
+      expect(description).toContain("500,000")
+      expect(description).toContain("truncated")
+      expect(description).toMatch(/complete|完整/)
+    }
+  })
+
   it("exposes the module manifest straight from plugin.json", () => {
     // Guards the `builtinManifest` module-over-JSON merge trap: a hand-written
     // TS subset would silently win over these keys.

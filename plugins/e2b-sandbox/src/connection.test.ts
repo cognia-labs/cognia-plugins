@@ -103,11 +103,65 @@ describe("E2BConnectionState", () => {
     })
   })
 
+  it("keeps endpoint account details and query parameters out of display status", async () => {
+    const domain = "https://demo:demo@example.test:443/tenant/demo?key=sample"
+    const { ctx } = makeCtx({ config: { domain } })
+    const state = new E2BConnectionState(jest.fn())
+    await state.refresh(ctx)
+    expect(state.sandboxConnection.domain).toBe(domain)
+    expect(state.status.endpoint).toBe("https://example.test")
+  })
+
+  it("reports a replacement that has not been saved and leaves the original configuration intact", async () => {
+    const { ctx, secrets, config } = makeCtx({
+      config: { apiKey: "new-value" },
+      keyring: { [SECRET_API_KEY]: "old-value" },
+    })
+    secrets.store.mockRejectedValueOnce(new Error("consent denied"))
+    const state = new E2BConnectionState(jest.fn())
+    await state.refresh(ctx)
+    expect(config.apiKey).toBe("new-value")
+    expect(state.status.apiKey).toBe("pending")
+    expect(state.sandboxConnection.apiKey).toBe("new-value")
+  })
+
   it("falls back to apiUrl when no domain is set", async () => {
     const { ctx } = makeCtx({ config: { apiUrl: " http://127.0.0.1:8000 " } })
     const state = new E2BConnectionState(jest.fn())
     await state.refresh(ctx)
     expect(state.sandboxConnection.domain).toBe("http://127.0.0.1:8000")
+  })
+
+  it("serializes overlapping settings migrations and clears only the current configuration", async () => {
+    const { ctx, config, secrets, update, keyring } = makeCtx({
+      config: { apiKey: "fixture-a", domain: "old.test" },
+    })
+    const state = new E2BConnectionState(jest.fn())
+    let entered!: () => void
+    let release!: () => void
+    const called = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    secrets.store.mockImplementationOnce(async (key, value) => {
+      entered()
+      await held
+      keyring[key] = value
+    })
+    const first = state.refresh(ctx)
+    await called
+    config.apiKey = "fixture-b"
+    config.domain = "new.test"
+    const second = state.refresh(ctx)
+    await Promise.resolve()
+    release()
+    await Promise.all([first, second])
+    await state.refresh(ctx)
+    expect(keyring[SECRET_API_KEY]).toBe("fixture-b")
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(state.sandboxConnection).toEqual({ apiKey: "fixture-b", domain: "new.test" })
   })
 
   it("lets a newer refresh win over a slower, older one", async () => {
@@ -139,4 +193,14 @@ describe("E2BConnectionState", () => {
     await expect(state.refresh(ctx)).resolves.toBeUndefined()
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("config store offline"))
   })
+})
+
+it("distinguishes an unreadable keyring from a verified empty one, then recovers", async () => {
+  const { ctx, secrets } = makeCtx({})
+  secrets.get.mockRejectedValueOnce(new Error("unavailable"))
+  const state = new E2BConnectionState(jest.fn())
+  await state.refresh(ctx)
+  expect(state.status.apiKey).toBe("unavailable")
+  await state.refresh(ctx)
+  expect(state.status.apiKey).toBe("missing")
 })

@@ -392,3 +392,34 @@ describe("e2b-sandbox teardown", () => {
     await plugin.deactivate?.(ctx)
   })
 })
+
+it.each(["en", "zh-CN"] as const)(
+  "reports configuration, discovery and provisioning separately (%s)",
+  async (locale) => {
+    const plugin = createE2BSandboxPlugin()
+    const { ctx } = makeCtx({ locale, keyring: { [SECRET_API_KEY]: "test-key" } })
+    const hooks = await plugin.activate(ctx)
+    await flush()
+    const result = await hooks?.onCommand?.("sandbox", [])
+    expect(result).toMatchObject({
+      handled: true,
+      payload: {
+        configuration: "keyring",
+        mcpPreset: "declared",
+        mcpConnection: "unverified",
+        workspaceCreation: "unavailable",
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain("test-key")
+    expect(result).toEqual(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          locale === "en"
+            ? /MCP preset listed.*connection unverified/i
+            : /MCP 预设已列出.*连接尚未验证/
+        ),
+      })
+    )
+    await plugin.deactivate?.(ctx)
+  }
+)

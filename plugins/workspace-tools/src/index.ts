@@ -1,20 +1,9 @@
 /**
  * Workspace Tools — built-in plugin.
  *
- * Three read-only agent tools (and matching workflow nodes) over the project
- * the user has open:
- *   * `workspace_list_files` — list the immediate children of a directory
- *   * `workspace_read_file`  — read a UTF-8 text file
- *   * `workspace_search`     — regex search across text files
- *
- * Every call resolves the project root afresh through
- * `ctx.workspace.getActiveRoot()` — a root captured at activation went stale
- * the moment the user switched projects — and reads through the host's
- * workspace API (`ctx.workspace.acquire` / `walk` / `read`), whose Rust side
- * canonicalizes each path and refuses one that resolves outside the root
- * (symlinks included) and withholds credential files. The plugin adds a
- * lexical `..` check in front so a traversal attempt gets a clear refusal
- * before any host call.
+ * Agent tools follow the open project. Workflow nodes read the run's project.
+ * The host canonicalizes each path, confines it to the supplied handle and
+ * withholds credential files. A lexical path check gives immediate feedback.
  *
  * Desktop only (manifest `runtimeCompatibility`): the browser build and the
  * mobile shell have no project filesystem to read.
@@ -91,7 +80,13 @@ export const SEARCH_TIME_BUDGET_MS = 40_000
 export const SEARCH_TOOL_TIMEOUT_MS = 60_000
 
 type TruncationReason =
-  "max-files" | "max-matches" | "oversized-files" | "skipped-directories" | "time-budget"
+  | "max-files"
+  | "max-matches"
+  | "oversized-files"
+  | "skipped-directories"
+  | "time-budget"
+  | "long-lines"
+  | "unreadable-files"
 
 function normalise(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/g, "")
@@ -146,7 +141,7 @@ function boundedInteger(value: unknown, fallback: number, max: number): number {
  * One workspace session per plugin activation: the root is read per call, and
  * the host handle for it is reused until the root changes.
  */
-export function createWorkspaceReader(workspace: WorkspaceAPI) {
+export function createWorkspaceReader(workspace: WorkspaceAPI, runHandle?: WorkspaceHandle) {
   let cached: { root: string; handle: Promise<WorkspaceHandle> } | null = null
 
   function handleFor(root: string): Promise<WorkspaceHandle> {
@@ -168,20 +163,20 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
   ): Promise<
     { ok: true; handle: WorkspaceHandle; root: string; path: string; rel: string } | Failure
   > {
-    const root = workspace.getActiveRoot()
+    const root = runHandle?.root ?? workspace.getActiveRoot()
     if (!root) return NO_WORKSPACE
     const resolved = resolveInWorkspace(root, input)
     if (!resolved.ok) return resolved
     return {
       ok: true,
-      handle: await handleFor(root),
+      handle: runHandle ?? (await handleFor(root)),
       root: normalise(root),
       path: resolved.path,
       rel: resolved.rel,
     }
   }
 
-  async function listFiles(args: Record<string, unknown>): Promise<unknown> {
+  async function listFiles(args: Record<string, unknown>) {
     try {
       const target = await open(args.path)
       if (!target.ok) return target
@@ -195,6 +190,7 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
       })
       return {
         ok: true as const,
+        root: target.root,
         path: target.path,
         entries: walk.entries.map((entry) => ({
           name: basename(entry.relPath),
@@ -241,7 +237,7 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
     )
   }
 
-  async function readFile(args: Record<string, unknown>): Promise<unknown> {
+  async function readFile(args: Record<string, unknown>) {
     if (typeof args.path !== "string" || !args.path.trim()) return failure("path is required")
     try {
       const target = await open(args.path)
@@ -259,6 +255,7 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
       if (content === null) return failure(`${target.path} could not be read`)
       return {
         ok: true as const,
+        root: target.root,
         path: target.path,
         size: sized.size,
         content,
@@ -269,10 +266,7 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
     }
   }
 
-  async function search(
-    args: Record<string, unknown>,
-    signal: AbortSignal | undefined
-  ): Promise<unknown> {
+  async function search(args: Record<string, unknown>, signal: AbortSignal | undefined) {
     const pattern = args.pattern
     if (typeof pattern !== "string" || pattern.length === 0) {
       return failure("pattern is required")
@@ -287,6 +281,8 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
     }
     if (signal?.aborted) return CANCELLED
 
+    // A lookaround can depend on the missing suffix even for a match near the start.
+    const needsWholeLine = /\(\?<?[=!]/.test(pattern)
     try {
       const target = await open(args.path)
       if (!target.ok) return target
@@ -339,9 +335,13 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
               maxBytes: SEARCH_MAX_FILE_BYTES,
             })
           } catch {
-            continue // binary / unreadable files are not search hits
+            body = null
           }
-          if (body === null || stop()) continue
+          if (body === null) {
+            truncated.add("unreadable-files")
+            continue
+          }
+          if (stop()) return
           const lines = body.split(/\r?\n/)
           for (let index = 0; index < lines.length; index++) {
             if (index % 500 === 0 && Date.now() > deadline) {
@@ -349,7 +349,16 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
               return
             }
             const line = lines[index]
-            if (re.test(line.slice(0, SEARCH_MAX_TESTED_LINE_CHARS))) {
+            const clipped = line.length > SEARCH_MAX_TESTED_LINE_CHARS
+            if (clipped) {
+              truncated.add("long-lines")
+              if (needsWholeLine) continue
+            }
+            const match = re.exec(line.slice(0, SEARCH_MAX_TESTED_LINE_CHARS))
+            if (
+              match &&
+              (!clipped || match.index + match[0].length < SEARCH_MAX_TESTED_LINE_CHARS)
+            ) {
               matches.push({
                 path: `${target.root}/${entry.relPath}`,
                 line: index + 1,
@@ -372,6 +381,7 @@ export function createWorkspaceReader(workspace: WorkspaceAPI) {
       return {
         ok: true as const,
         pattern,
+        root: target.root,
         matches,
         truncated: truncated.size > 0,
         ...(truncated.size > 0 ? { truncatedReasons: [...truncated].sort() } : {}),
@@ -437,7 +447,7 @@ export function buildWorkspaceTools(reader: WorkspaceReader): PluginToolRegistra
       name: "workspace_search",
       definition: {
         name: "workspace_search",
-        description: `Search text files in the open project for a JavaScript regular expression, line by line. Honours .gitignore, skips dependency/build and dot folders and files over ${SEARCH_MAX_FILE_BYTES} bytes, and stops at ${SEARCH_MAX_MATCHES} matches or ${SEARCH_TIME_BUDGET_MS / 1000} s — check \`truncated\`.`,
+        description: `Search text files in the open project for a JavaScript regular expression, line by line. Honours .gitignore, skips dependency/build and dot folders and files over ${SEARCH_MAX_FILE_BYTES} bytes. Only the first ${SEARCH_MAX_TESTED_LINE_CHARS} characters of long lines can match. Stops at ${SEARCH_MAX_MATCHES} matches or ${SEARCH_TIME_BUDGET_MS / 1000} s — check \`truncated\`.`,
         access: "read",
         pathParams: ["path"],
         timeoutMs: SEARCH_TOOL_TIMEOUT_MS,
@@ -453,14 +463,29 @@ export function buildWorkspaceTools(reader: WorkspaceReader): PluginToolRegistra
  * for the same three abilities. Labels there are the English fallback;
  * `i18n` localizes them under `workflow.nodes.<kind>.*`.
  */
-export function buildWorkspaceNodes(reader: WorkspaceReader): PluginNodeDef[] {
-  const executors: Record<string, PluginNodeDef["execute"]> = {
-    "action.listFiles": async (ctx) => ({ output: await reader.listFiles(ctx.params ?? {}) }),
-    "action.readFile": async (ctx) => ({ output: await reader.readFile(ctx.params ?? {}) }),
-    "action.search": async (ctx) => ({ output: await reader.search(ctx.params ?? {}, ctx.signal) }),
+export function buildWorkspaceNodes(workspace: WorkspaceAPI): PluginNodeDef[] {
+  const operations: Record<string, keyof WorkspaceReader> = {
+    "action.listFiles": "listFiles",
+    "action.readFile": "readFile",
+    "action.search": "search",
   }
   return (manifest.workflows?.nodes ?? []).map((node) =>
-    defineWorkflowNode({ ...node, execute: executors[node.kind] })
+    defineWorkflowNode({
+      ...node,
+      execute: async (ctx) => {
+        const { params, signal, acquireRunWorkspace } = ctx as typeof ctx & {
+          acquireRunWorkspace?: () => Promise<WorkspaceHandle>
+        }
+        if (!acquireRunWorkspace) throw new Error("A workflow project handle is required")
+        if (signal?.aborted) throw new Error(CANCELLED.error)
+        const handle = await acquireRunWorkspace()
+        if (signal?.aborted) throw new Error(CANCELLED.error)
+        const reader = createWorkspaceReader(workspace, handle)
+        const output = await reader[operations[node.kind]](params, signal)
+        if (!output.ok) throw new Error(output.error)
+        return { output }
+      },
+    })
   )
 }
 
@@ -469,7 +494,7 @@ export default definePlugin({
   activate: (ctx) => {
     const reader = createWorkspaceReader(ctx.workspace)
     for (const tool of buildWorkspaceTools(reader)) ctx.agent.registerTool(tool)
-    for (const node of buildWorkspaceNodes(reader)) {
+    for (const node of buildWorkspaceNodes(ctx.workspace)) {
       ctx.lifecycle.onDispose(ctx.workflow.registerNode(node), `workspace-tools:${node.kind}`)
     }
     ctx.logger.info("workspace-tools activated")

@@ -183,18 +183,28 @@ describe("writable-root ceiling enforcement", () => {
     })
   })
 
-  it("does not gate a read-only text_editor view", async () => {
+  it("allows a read-only text_editor view in the workspace outside the writable roots", async () => {
     const { calls } = installTransport([{ ...OK, stdout: "file body" }])
     await bindRuntime({ policy: { writableRoots: ["/home/me/proj"] } })
     const tools = await collectTools()
     const res = await tools
       .get("sandbox_text_editor")!
-      .execute({ command: "view", path: "/etc/hosts" }, CTX)
+      .execute({ command: "view", path: "/w/docs/hosts" }, CTX)
     expect((res as { stdout: string }).stdout).toBe("file body")
     expect(calls).toHaveLength(1)
     expect((calls[0].args as { request: { readable: string[] } }).request.readable).toContain(
-      "/etc/hosts"
+      "/w/docs/hosts"
     )
+  })
+
+  it("rejects a view outside both the workspace and configured roots", async () => {
+    const { calls } = installTransport()
+    await bindRuntime({ policy: { writableRoots: ["/home/me/proj"] } })
+    const tools = await collectTools()
+    await expect(
+      tools.get("sandbox_text_editor")!.execute({ command: "view", path: "/unrelated/doc" }, CTX)
+    ).rejects.toThrow(/outside the configured readable roots/)
+    expect(calls).toHaveLength(0)
   })
 
   it("rejects sandbox_bash when cwd is outside the configured writable roots", async () => {
@@ -293,22 +303,32 @@ describe("sandbox_text_editor", () => {
 })
 
 describe("sandbox_bash tier routing", () => {
-  it("narrows readable ancestors to the configured roots, workspace and actual cwd", async () => {
+  it("narrows readable ancestors to configured roots and the workspace", async () => {
     const { calls } = installTransport()
     await bindRuntime({ policy: { readableRoots: ["/shared/docs"] } })
     const tools = await collectTools()
     await tools.get("sandbox_bash")!.execute(
       {
         command: "pwd",
-        cwd: "/repo",
+        cwd: "/w/source",
         readable: ["/"],
       },
       CTX
     )
     expect((calls[0].args as { request: object }).request).toMatchObject({
-      readable: ["/shared/docs", "/w", "/repo"],
-      readableRoots: ["/shared/docs", "/w", "/repo"],
+      readable: ["/shared/docs", "/w"],
+      readableRoots: ["/shared/docs", "/w"],
     })
+  })
+
+  it("does not promote an unrelated cwd to a readable root", async () => {
+    const { calls } = installTransport()
+    await bindRuntime({ policy: { readableRoots: ["/shared/docs"] } })
+    const tools = await collectTools()
+    await expect(
+      tools.get("sandbox_bash")!.execute({ command: "pwd", cwd: "/repo", readable: ["/"] }, CTX)
+    ).rejects.toThrow(/working directory.*outside the configured readable roots/)
+    expect(calls).toHaveLength(0)
   })
 
   it("refuses an unrelated readable root before any execution", async () => {

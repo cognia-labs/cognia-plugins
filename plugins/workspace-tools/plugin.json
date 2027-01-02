@@ -2,9 +2,9 @@
   "id": "cognia-workspace-tools",
   "name": "Workspace Tools",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
-  "description": "Read-only agent tools and workflow nodes for the open project: list a folder, read a text file, and regex-search text files. Paths are confined to the active project root; desktop only.",
+  "description": "Read-only agent tools use the open project. Workflow nodes use the run's project folder to list, read and search files on desktop.",
   "descriptionKey": "manifest.description",
   "type": "frontend",
   "capabilities": ["tools", "workflow"],
@@ -23,7 +23,7 @@
         "typeVersion": 1,
         "category": "plugin",
         "label": "List workspace files",
-        "description": "List immediate children of a workspace directory.",
+        "description": "List immediate children of a directory in the workflow's project.",
         "iconName": "FolderTree",
         "keywords": ["workspace", "files", "list", "directory", "project"],
         "desktopOnly": true,
@@ -46,7 +46,7 @@
         "typeVersion": 1,
         "category": "plugin",
         "label": "Read workspace file",
-        "description": "Read a UTF-8 text file from the workspace.",
+        "description": "Read a UTF-8 text file from the workflow's project.",
         "iconName": "FileText",
         "keywords": ["workspace", "file", "read", "text", "project"],
         "desktopOnly": true,
@@ -77,7 +77,7 @@
         "typeVersion": 1,
         "category": "plugin",
         "label": "Search workspace",
-        "description": "Search workspace files for a regular-expression pattern.",
+        "description": "Search the workflow's project. Results include the root and any truncation reasons.",
         "iconName": "Search",
         "keywords": ["workspace", "search", "grep", "regex", "project"],
         "desktopOnly": true,
@@ -129,23 +129,23 @@
     "locales": {
       "en": {
         "manifest.name": "Workspace Tools",
-        "manifest.description": "Read-only agent tools and workflow nodes for the open project: list a folder, read a text file, and regex-search text files. Paths are confined to the active project root; desktop only.",
+        "manifest.description": "Read-only agent tools use the open project. Workflow nodes use the run's project folder to list, read and search files on desktop.",
         "workflow.nodes.action.listFiles.label": "List workspace files",
-        "workflow.nodes.action.listFiles.description": "List immediate children of a workspace directory.",
+        "workflow.nodes.action.listFiles.description": "List immediate children of a directory in the workflow's project.",
         "workflow.nodes.action.readFile.label": "Read workspace file",
-        "workflow.nodes.action.readFile.description": "Read a UTF-8 text file from the workspace.",
+        "workflow.nodes.action.readFile.description": "Read a UTF-8 text file from the workflow's project.",
         "workflow.nodes.action.search.label": "Search workspace",
-        "workflow.nodes.action.search.description": "Search workspace files for a regular-expression pattern."
+        "workflow.nodes.action.search.description": "Search the workflow's project. Results include the root and any truncation reasons."
       },
       "zh-CN": {
         "manifest.name": "工作区工具",
-        "manifest.description": "面向已打开项目的只读 Agent 工具和工作流节点：列出文件夹、读取文本文件、用正则搜索文本文件。路径限制在当前项目根目录内；仅限桌面端。",
+        "manifest.description": "只读 Agent 工具使用当前项目，工作流节点使用运行所属的项目文件夹。支持在桌面端列出、读取和搜索文件。",
         "workflow.nodes.action.listFiles.label": "列出工作区文件",
-        "workflow.nodes.action.listFiles.description": "列出工作区某个文件夹下的直接子项。",
+        "workflow.nodes.action.listFiles.description": "列出工作流所属项目内某个文件夹下的直接子项。",
         "workflow.nodes.action.readFile.label": "读取工作区文件",
-        "workflow.nodes.action.readFile.description": "读取工作区中的 UTF-8 文本文件。",
+        "workflow.nodes.action.readFile.description": "读取工作流所属项目中的 UTF-8 文本文件。",
         "workflow.nodes.action.search.label": "搜索工作区",
-        "workflow.nodes.action.search.description": "用正则表达式搜索工作区文件。"
+        "workflow.nodes.action.search.description": "搜索工作流所属项目的文件。结果包含项目根目录及截断原因。"
       }
     }
   }

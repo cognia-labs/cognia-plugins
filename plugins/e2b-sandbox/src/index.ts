@@ -52,15 +52,19 @@ function buildStatusMessage(
 ): string {
   const t = (key: string, vars?: Record<string, string | number>) => ctx.i18n.t(key, vars)
   const status = connection.status
-  const endpoint = status.kind === "cloud" ? t("panel.status.cloud") : status.endpoint
+  const endpoint =
+    status.kind === "cloud" ? t("panel.status.cloud") : status.endpoint || t("panel.status.custom")
   const lines = [
     t("command.sandbox.title"),
     "",
     `- ${t("command.sandbox.endpoint", { endpoint })}`,
     `- ${t(`command.sandbox.key.${status.apiKey}`)}`,
+    `- ${t("panel.status.preset")}`,
     `- ${t("command.sandbox.live", { count: pool.liveSandboxCount() })}`,
   ]
-  if (!isProvisioningAvailable()) lines.push(`- ${t("command.sandbox.sdk")}`)
+  lines.push(
+    `- ${t(isProvisioningAvailable() ? "panel.status.registered" : "command.sandbox.sdk")}`
+  )
   lines.push("", t("command.sandbox.hint"))
   return lines.join("\n")
 }
@@ -177,7 +181,18 @@ export function createE2BSandboxPlugin(): PluginDefinition {
           onCommand: (command: string): boolean | PluginCommandResult => {
             if (command !== "sandbox") return false
             ctx.contextPanels.reveal(PANEL_ID)
-            return { handled: true, message: buildStatusMessage(ctx, connection, pool) }
+            return {
+              handled: true,
+              message: buildStatusMessage(ctx, connection, pool),
+              payload: {
+                configuration: connection.status.apiKey,
+                mcpPreset: "declared",
+                mcpConnection: "unverified",
+                workspaceCreation: isProvisioningAvailable()
+                  ? "provider-registered"
+                  : "unavailable",
+              },
+            }
           },
         }
       } catch (error) {

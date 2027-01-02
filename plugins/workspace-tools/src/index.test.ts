@@ -18,7 +18,7 @@ import workspaceTools, {
   manifest,
   resolveInWorkspace,
 } from "./index"
-import { SEARCH_MAX_PATTERN_LENGTH } from "./regex-guard"
+import { SEARCH_MAX_PATTERN_LENGTH, SEARCH_MAX_TESTED_LINE_CHARS } from "./regex-guard"
 
 /**
  * An in-memory project the fake `ctx.workspace` serves. Keys are paths
@@ -364,6 +364,7 @@ describe("workspace_list_files", () => {
     const result = await call("workspace_list_files", {})
     expect(result).toEqual({
       ok: true,
+      root: "/ws",
       path: "/ws",
       entries: [
         { name: "dist", isDirectory: true, isFile: false },
@@ -469,6 +470,7 @@ describe("workspace_search", () => {
     await expect(call("workspace_search", { pattern: "foo", ignoreCase: true })).resolves.toEqual({
       ok: true,
       pattern: "foo",
+      root: "/ws",
       matches: [
         { path: "/ws/src/a.ts", line: 1, text: "const foo = 1" },
         { path: "/ws/src/a.ts", line: 3, text: "FOO()" },
@@ -582,6 +584,42 @@ describe("workspace_search", () => {
     })
   })
 
+  it("reports an unchecked suffix without treating it as a line end", async () => {
+    const text = `${"a".repeat(SEARCH_MAX_TESTED_LINE_CHARS)}marker`
+    const { call } = activate(createFakeWorkspace({ files: { "a.txt": text } }))
+    for (const pattern of ["marker", "a$", "a\\b", "a(?=a$)"]) {
+      await expect(call("workspace_search", { pattern })).resolves.toMatchObject({
+        matches: [],
+        truncated: true,
+        truncatedReasons: ["long-lines"],
+      })
+    }
+    await expect(call("workspace_search", { pattern: "^a" })).resolves.toMatchObject({
+      matches: [{ path: "/ws/a.txt", line: 1 }],
+      truncatedReasons: ["long-lines"],
+    })
+  })
+
+  it("matches an exact-boundary line end without reporting truncation", async () => {
+    const text = "a".repeat(SEARCH_MAX_TESTED_LINE_CHARS)
+    const { call } = activate(createFakeWorkspace({ files: { "a.txt": text } }))
+    await expect(call("workspace_search", { pattern: "a$" })).resolves.toMatchObject({
+      matches: [{ path: "/ws/a.txt", line: 1 }],
+      truncated: false,
+    })
+  })
+
+  it("distinguishes unreadable files from an exhaustive no-match result", async () => {
+    const fake = createFakeWorkspace({ files: { "a.txt": "x" } })
+    fake.workspace.read.mockRejectedValueOnce(new Error("could not read"))
+    const { call } = activate(fake)
+    await expect(call("workspace_search", { pattern: "x" })).resolves.toMatchObject({
+      matches: [],
+      truncated: true,
+      truncatedReasons: ["unreadable-files"],
+    })
+  })
+
   it("skips files the host cannot read as text", async () => {
     const fake = createFakeWorkspace({ files: { "a.bin": "x", "b.txt": "needle" } })
     fake.workspace.read.mockImplementation(async (_h: unknown, rel: string) => {
@@ -606,12 +644,38 @@ describe("workspace_search", () => {
 })
 
 describe("workflow nodes", () => {
+  const workspaceFor = (root: string) => ({
+    projectId: root.slice(1),
+    acquireRunWorkspace: async () => ({ root, origin: "local-path", ephemeral: false }),
+  })
+
+  it.each([
+    ["action.readFile", { path: "file" }],
+    ["action.listFiles", { path: "." }],
+    ["action.search", { pattern: "needle" }],
+  ] as const)("binds %s to the run even when the foreground differs", async (kind, params) => {
+    const fake = createFakeWorkspace({ root: "/B", files: { file: "needle" } })
+    const { nodes, call } = activate(fake)
+    const node = nodes.get(kind)!
+    await expect(node.execute({ params, ...workspaceFor("/A") } as never)).resolves.toMatchObject({
+      output: { root: "/A" },
+    })
+    expect(fake.workspace.getActiveRoot).not.toHaveBeenCalled()
+    await expect(node.execute({ params, projectId: "A" } as never)).rejects.toThrow(
+      /workflow project/i
+    )
+    await expect(node.execute({ params } as never)).rejects.toThrow(/workflow project/i)
+    await expect(call("workspace_read_file", { path: "file" })).resolves.toMatchObject({
+      path: "/B/file",
+    })
+  })
+
   it("delegate to the same implementations as the tools", async () => {
     const fake = createFakeWorkspace({ files: { "a.txt": "needle" } })
     const { nodes } = activate(fake)
     const signal = new AbortController().signal
     const run = (kind: string, params: Record<string, unknown>) =>
-      nodes.get(kind)!.execute({ params, signal } as never) as Promise<{
+      nodes.get(kind)!.execute({ ...workspaceFor("/ws"), params, signal } as never) as Promise<{
         output: Record<string, unknown>
       }>
 
@@ -626,15 +690,55 @@ describe("workflow nodes", () => {
     })
   })
 
+  it("rejects workflow I/O failures while preserving valid empty output and tool failures", async () => {
+    const { nodes, call } = activate(createFakeWorkspace({ files: { "a.txt": "" } }))
+    const run = (kind: string, params: Record<string, unknown>) =>
+      nodes
+        .get(kind)!
+        .execute({ ...workspaceFor("/ws"), params, signal: new AbortController().signal } as never)
+    await expect(run("action.listFiles", { path: "missing" })).rejects.toThrow(/not a directory/)
+    await expect(run("action.readFile", { path: "missing" })).rejects.toThrow(/No readable file/)
+    await expect(run("action.search", { pattern: "(" })).rejects.toThrow(/Invalid regex/)
+    await expect(run("action.readFile", { path: "a.txt" })).resolves.toMatchObject({
+      output: { ok: true, content: "", path: "/ws/a.txt" },
+    })
+    await expect(run("action.search", { pattern: "absent" })).resolves.toMatchObject({
+      output: { ok: true, matches: [], root: "/ws" },
+    })
+    await expect(call("workspace_read_file", { path: "missing" })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/No readable file/),
+    })
+  })
+
+  it("obtains a fresh run root before awaiting the handle", async () => {
+    const fake = createFakeWorkspace({ root: "/project-A", files: { file: "x" } })
+    const { nodes } = activate(fake)
+    const read = (root: string) =>
+      nodes
+        .get("action.readFile")!
+        .execute({ ...workspaceFor(root), params: { path: "file" } } as never)
+    const a = read("/project-A")
+    fake.setRoot("/different")
+    const b = read("/project-B")
+    await expect(a).resolves.toMatchObject({
+      output: { root: "/project-A", path: "/project-A/file" },
+    })
+    await expect(b).resolves.toMatchObject({
+      output: { root: "/project-B", path: "/project-B/file" },
+    })
+  })
+
   it("stops a search node when the run is cancelled", async () => {
     const { nodes } = activate(createFakeWorkspace({ files: { "a.txt": "needle" } }))
     const controller = new AbortController()
     controller.abort()
     await expect(
       nodes.get("action.search")!.execute({
+        ...workspaceFor("/ws"),
         params: { pattern: "needle" },
         signal: controller.signal,
       } as never)
-    ).resolves.toEqual({ output: { ok: false, error: "The call was cancelled." } })
+    ).rejects.toThrow("The call was cancelled.")
   })
 })

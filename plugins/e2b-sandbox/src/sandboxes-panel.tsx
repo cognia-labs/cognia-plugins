@@ -71,7 +71,9 @@ export function SandboxesPanel({ resource }: ContextPanelRenderProps) {
           ) : entries.length === 0 ? (
             <div className="space-y-1.5 py-4 text-center">
               <p className="text-sm font-medium">{t("panel.empty.title")}</p>
-              <p className="text-xs text-muted-foreground">{t("panel.empty.body")}</p>
+              <p className="text-xs text-muted-foreground">
+                {t(runtime.provisioningAvailable ? "panel.empty.body" : "panel.empty.inactive")}
+              </p>
             </div>
           ) : (
             entries.map((entry) => (
@@ -116,28 +118,35 @@ function StatusHeader({
         <Badge
           variant="outline"
           className="min-w-0 max-w-48 truncate font-mono text-[10px]"
-          title={status.kind === "cloud" ? undefined : status.endpoint}
+          title={status.endpoint || undefined}
         >
-          {status.kind === "cloud" ? t("panel.status.cloud") : status.endpoint}
+          {status.kind === "cloud"
+            ? t("panel.status.cloud")
+            : status.endpoint || t("panel.status.custom")}
         </Badge>
       </div>
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="shrink-0 text-muted-foreground">{t("panel.status.apiKey")}</span>
-        <Badge
-          variant={status.apiKey === "keyring" ? "secondary" : "outline"}
+        <span
+          role="status"
           className={cn(
-            "min-w-0 truncate text-[10px]",
-            status.apiKey === "missing" && "border-amber-500/40 text-amber-600 dark:text-amber-400"
+            "min-w-0 text-right text-[11px]",
+            status.apiKey === "missing" && "text-amber-700 dark:text-amber-400"
           )}
         >
           {status.apiKey === "keyring"
             ? t("panel.status.keyring")
             : status.apiKey === "pending"
               ? t("panel.status.keyPending")
-              : t("panel.status.keyMissing")}
-        </Badge>
+              : status.apiKey === "unavailable"
+                ? t("panel.status.keyUnavailable")
+                : t("panel.status.keyMissing")}
+        </span>
       </div>
-      {provisioningAvailable ? null : (
+      <p className="text-[11px] text-muted-foreground">{t("panel.status.preset")}</p>
+      {provisioningAvailable ? (
+        <p>{t("panel.status.registered")}</p>
+      ) : (
         <p className="text-[10px] text-muted-foreground" data-testid="e2b-provisioning-inactive">
           {t("panel.status.sdkDormant")}
         </p>

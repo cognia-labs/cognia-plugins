@@ -51,6 +51,24 @@ function payloadAt(execute: jest.Mock, index: number): MicrovmExecPayload {
 
 const CALL: PluginToolContext = { sessionId: "s1", sandboxRuntimeRef: "ref-1", config: {} }
 
+it("keeps the Host refusal visible in every sandbox tool and never retries unconfined", async () => {
+  const { sandbox, execute } = createSandbox()
+  const refused = new Error("The Host has no OS sandbox backend")
+  execute.mockRejectedValue(refused)
+  const tools = toolsFor(sandbox)
+  for (const [name, input] of [
+    ["sandbox_bash", { command: "echo test", cwd: "/w" }],
+    ["sandbox_write", { path: "/w/out", content: "hello" }],
+    ["sandbox_edit", { path: "/w/out", oldString: "a", newString: "b" }],
+    ["sandbox_text_editor", { command: "view", path: "/w/out" }],
+  ] as const) {
+    const tool = tools.get(name)!
+    expect(tool.definition.description).toMatch(/sandbox backend/i)
+    await expect(tool.execute(input, CALL)).rejects.toThrow(/Host has no OS sandbox backend/)
+  }
+  expect(execute).toHaveBeenCalledTimes(4)
+})
+
 describe("concurrent file mutations", () => {
   it("preserves all disjoint edits in a parallel batch, including text_editor calls", async () => {
     let content = Array.from({ length: 8 }, (_, i) => `MARKER_${i}_OLD`).join("\n")
