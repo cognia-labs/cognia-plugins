@@ -66,6 +66,7 @@ describe("GitHub Delivery v3 official plugin", () => {
       {
         repoFullName: "owner/repo",
         prNumber: 1,
+        headSha: "a".repeat(40),
         mergeMethod: "squash",
         commitTitle: "Title",
         commitMessage: "Body",
@@ -73,15 +74,50 @@ describe("GitHub Delivery v3 official plugin", () => {
       context
     )
     expect(request.mock.calls[1][0]).toContain("/pulls/1/merge")
-    expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
+    expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+      sha: "a".repeat(40),
       merge_method: "squash",
       commit_title: "Title",
       commit_message: "Body",
     })
     await githubExports.closePr({ repoFullName: "owner/repo", prNumber: 1 }, context)
     expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({ state: "closed" })
-    await githubExports.mergePr({ repoFullName: "owner/repo", prNumber: 1 }, context)
-    expect(JSON.parse(request.mock.calls[3][1].body)).toEqual({ merge_method: "squash" })
+    await githubExports.mergePr(
+      { repoFullName: "owner/repo", prNumber: 1, headSha: "b".repeat(40) },
+      context
+    )
+    expect(JSON.parse(request.mock.calls[3][1].body)).toEqual({
+      sha: "b".repeat(40),
+      merge_method: "squash",
+    })
+  })
+
+  it("merges only the commit that was reviewed", async () => {
+    const merge = githubIntegration.actions.find((action) => action.id === "mergePr")!
+    expect(merge.inputSchema).toMatchObject({
+      required: ["repoFullName", "prNumber", "headSha"],
+      properties: { headSha: { pattern: "^[a-fA-F0-9]{40}$" } },
+    })
+    const request = jest.fn(async () => ({
+      status: 409,
+      headers: {},
+      data: { message: "Head branch was modified. Review and try the merge again." },
+    })) as jest.Mock
+    const context = {
+      ...providerContext(request),
+      jobId: "job",
+      signal: new AbortController().signal,
+    }
+    await expect(async () =>
+      githubExports.mergePr({ repoFullName: "owner/repo", prNumber: 1 }, context)
+    ).rejects.toThrow("headSha")
+    expect(request).not.toHaveBeenCalled()
+    await expect(
+      githubExports.mergePr(
+        { repoFullName: "owner/repo", prNumber: 1, headSha: "a".repeat(40) },
+        context
+      )
+    ).rejects.toMatchObject({ category: "conflict", status: 409 })
   })
 
   it("publishes an inline-only review without inventing body content", async () => {
@@ -885,108 +921,94 @@ describe("GitHub monitoring events and revision-bound reviews", () => {
       event: "COMMENT",
     })
   })
-  it("recovers a matching PR after uncertain publication and rejects a moved base", async () => {
+  describe("opening a pull request", () => {
+    const WRITE_STARTED = "2027-01-02T10:00:00.000Z"
     const input = {
       repoFullName: "owner/repo",
       title: "Fix",
       head: "bot/fix",
       base: "main",
       body: "Result",
-      expectedBaseSha: "a".repeat(40),
-    }
-    const existing = { number: 4, title: "Fix", body: "Result", base: { ref: "main" } }
-    const request = jest
-      .fn()
-      .mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: input.expectedBaseSha } })
-      .mockResolvedValueOnce({ status: 200, headers: {}, data: [existing] })
-    const context = {
-      ...providerContext(request),
-      jobId: "job",
-      signal: new AbortController().signal,
-    }
-    await expect(githubExports.openPr(input, context)).resolves.toEqual(existing)
-    expect(request.mock.calls.every((call) => call[1].method === "GET")).toBe(true)
-    request.mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: "b".repeat(40) } })
-    await expect(githubExports.openPr(input, context)).rejects.toThrow("SHA changed")
-    request
-      .mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: input.expectedBaseSha } })
-      .mockResolvedValueOnce({
-        status: 200,
-        headers: {},
-        data: [{ ...existing, body: "Different" }],
-      })
-    await expect(githubExports.openPr(input, context)).rejects.toThrow("does not match")
-  })
-
-  it("creates one PR only when the approved branch has no previous publication", async () => {
-    const input = {
-      repoFullName: "owner/repo",
-      title: "Fix",
-      head: "bot/fix",
-      base: "main",
-      expectedBaseSha: "a".repeat(40),
-    }
-    const request = jest
-      .fn()
-      .mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: input.expectedBaseSha } })
-      .mockResolvedValueOnce({ status: 200, headers: {}, data: [] })
-      .mockResolvedValueOnce({ status: 201, headers: {}, data: { number: 5 } })
-    await expect(
-      githubExports.openPr(input, {
-        ...providerContext(request),
-        jobId: "job",
-        signal: new AbortController().signal,
-      })
-    ).resolves.toEqual({ number: 5 })
-    expect(request.mock.calls[2][1].method).toBe("POST")
-  })
-
-  it("blocks changed published heads before POST and before accepting a reconciled PR", async () => {
-    const input = {
-      repoFullName: "owner/repo",
-      title: "Fix",
-      head: "bot/fix",
-      base: "main",
+      draft: true,
       expectedBaseSha: "a".repeat(40),
       expectedHeadSha: "b".repeat(40),
     }
-    const existing = {
+    const own = {
       number: 4,
+      state: "open",
       title: "Fix",
+      body: "Result",
+      draft: true,
+      created_at: "2027-01-02T10:00:01Z",
       base: { ref: "main" },
       head: { sha: input.expectedHeadSha },
     }
-    for (const previous of [[], [existing]]) {
-      const request = jest
-        .fn()
-        .mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: input.expectedBaseSha } })
-        .mockResolvedValueOnce({ status: 200, headers: {}, data: previous })
-        .mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: "c".repeat(40) } })
-      await expect(
-        githubExports.openPr(input, {
-          ...providerContext(request),
-          jobId: "job",
-          signal: new AbortController().signal,
-        })
-      ).rejects.toThrow("head SHA changed")
-      expect(request.mock.calls.every((call) => call[1].method === "GET")).toBe(true)
-    }
-    const request = jest
-      .fn()
-      .mockResolvedValueOnce({ status: 200, headers: {}, data: { sha: input.expectedBaseSha } })
-      .mockResolvedValueOnce({
-        status: 200,
+    const open = (
+      listed: unknown[],
+      {
+        retry = false,
+        baseSha = input.expectedBaseSha,
+        headSha = input.expectedHeadSha,
+      }: { retry?: boolean; baseSha?: string; headSha?: string } = {}
+    ) => {
+      const request = jest.fn(async (url: string, init?: { method?: string }) => ({
+        status: init?.method === "POST" ? 201 : 200,
         headers: {},
-        data: [{ ...existing, head: { sha: "c".repeat(40) } }],
-      })
-    await expect(
-      githubExports.openPr(input, {
-        ...providerContext(request),
+        data:
+          init?.method === "POST"
+            ? { number: 5 }
+            : url.includes("/pulls?")
+              ? listed
+              : { sha: url.endsWith("/commits/main") ? baseSha : headSha },
+      }))
+      const result = githubExports.openPr(input, {
+        ...providerContext(request as never),
         jobId: "job",
         signal: new AbortController().signal,
-      })
-    ).rejects.toThrow("head does not match")
-    expect(request).toHaveBeenCalledTimes(2)
+        ...(retry ? { earlierWriteStartedAt: WRITE_STARTED } : {}),
+      } as IntegrationActionHandlerContext)
+      const posted = () => request.mock.calls.filter(([, init]) => init?.method === "POST").length
+      return { result, posted, request }
+    }
+
+    it("never takes an existing one for the answer to a first request", async () => {
+      const first = open([own, { ...own, state: "closed" }])
+      await expect(first.result).resolves.toEqual({ number: 5 })
+      expect(first.posted()).toBe(1)
+      expect(first.request.mock.calls.map(([url]) => url).join()).not.toContain("/pulls?")
+    })
+
+    it("finds its own after an answer was lost, also once its base moved on or it was closed", async () => {
+      for (const found of [own, { ...own, state: "closed" }]) {
+        const retry = open([found], { retry: true, baseSha: "c".repeat(40) })
+        await expect(retry.result).resolves.toEqual(found)
+        expect(retry.posted()).toBe(0)
+      }
+    })
+
+    it.each([
+      ["an older closed one", { state: "closed", created_at: "2026-12-01T10:00:00Z" }],
+      ["one that is not a draft", { draft: false }],
+      ["one with another body", { body: "Different" }],
+      ["one without a date", { created_at: undefined }],
+    ])("does not adopt %s on a retry", async (_name, change) => {
+      const retry = open([{ ...own, ...change }], { retry: true })
+      await expect(retry.result).resolves.toEqual({ number: 5 })
+      expect(retry.posted()).toBe(1)
+    })
+
+    it("sends nothing when the base or the published head moved", async () => {
+      const moved = "c".repeat(40)
+      for (const [attempt, message] of [
+        [open([], { baseSha: moved }), "base SHA changed"],
+        [open([], { headSha: moved }), "head SHA changed"],
+        [open([own], { retry: true, headSha: moved }), "head SHA changed"],
+        [open([{ ...own, head: { sha: moved } }], { retry: true }), "head does not match"],
+      ] as const) {
+        await expect(attempt.result).rejects.toThrow(message)
+        expect(attempt.posted()).toBe(0)
+      }
+    })
   })
 
   it("searches paginated reviews before retrying and refuses a stale review head", async () => {

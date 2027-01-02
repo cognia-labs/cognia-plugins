@@ -383,7 +383,53 @@ async function actionRequest(
   return (await githubRequest(context, `/repos/${repo(input)}${path}`, method, body)).data
 }
 
-export const openPr: IntegrationActionHandler = async (input, context) => {
+/**
+ * The Host names the time when an earlier attempt of this job sent a write it
+ * never got an answer to. The kit's SDK does not type the field yet.
+ */
+type WriteContext = IntegrationActionHandlerContext & { earlierWriteStartedAt?: string }
+
+/** How far this computer's clock may run ahead of GitHub's. */
+const CLOCK_SKEW_MS = 5 * 60_000
+
+/**
+ * The pull request an earlier attempt of this job opened. It has every approved
+ * field and is no older than that attempt. An older one with the same words,
+ * open or closed, answers another request.
+ */
+async function findOwnPullRequest(
+  input: Record<string, unknown>,
+  context: IntegrationActionHandlerContext,
+  since: string
+) {
+  const repository = repo(input)
+  const head = requiredString(input, "head")
+  const base = requiredString(input, "base")
+  const qualifiedHead = head.includes(":") ? head : `${repository.split("/")[0]}:${head}`
+  const listed = await githubRequest<
+    Array<{
+      title: string
+      body?: string | null
+      draft?: boolean
+      created_at?: string
+      base?: { ref?: string }
+      head?: { sha?: string }
+    }>
+  >(
+    context,
+    `/repos/${repository}/pulls?state=all&head=${encodeURIComponent(qualifiedHead)}&base=${encodeURIComponent(base)}&sort=created&direction=desc&per_page=100`
+  )
+  return listed.data.find(
+    (pr) =>
+      Date.parse(pr.created_at ?? "") >= Date.parse(since) - CLOCK_SKEW_MS &&
+      pr.title === input.title &&
+      (pr.body ?? "") === (input.body ?? "") &&
+      (pr.draft === true) === (input.draft === true) &&
+      pr.base?.ref === base
+  )
+}
+
+export const openPr: IntegrationActionHandler = async (input, context: WriteContext) => {
   const repository = repo(input)
   const base = requiredString(input, "base")
   const head = requiredString(input, "head")
@@ -398,6 +444,15 @@ export const openPr: IntegrationActionHandler = async (input, context) => {
     if (current.data.sha !== input.expectedHeadSha)
       throw new Error("Approved pull request head SHA changed")
   }
+  if (context.earlierWriteStartedAt) {
+    const own = await findOwnPullRequest(input, context, context.earlierWriteStartedAt)
+    if (own) {
+      if (typeof input.expectedHeadSha === "string" && own.head?.sha !== input.expectedHeadSha)
+        throw new Error("Existing pull request head does not match approved publication")
+      await assertApprovedHead()
+      return own
+    }
+  }
   if (typeof input.expectedBaseSha === "string") {
     const current = await githubRequest<{ sha: string }>(
       context,
@@ -405,25 +460,6 @@ export const openPr: IntegrationActionHandler = async (input, context) => {
     )
     if (current.data.sha !== input.expectedBaseSha)
       throw new Error("Approved pull request base SHA changed")
-    // A crash after POST must recover the same remote PR instead of creating another.
-    const qualifiedHead = head.includes(":") ? head : `${repository.split("/")[0]}:${head}`
-    const existing = await githubRequest<
-      Array<{ title: string; body?: string; base?: { ref?: string }; head?: { sha?: string } }>
-    >(
-      context,
-      `/repos/${repository}/pulls?state=all&head=${encodeURIComponent(qualifiedHead)}&base=${encodeURIComponent(base)}&per_page=100`
-    )
-    if (existing.data.length) {
-      const match = existing.data.find(
-        (pr) =>
-          pr.title === title && (pr.body ?? "") === (input.body ?? "") && pr.base?.ref === base
-      )
-      if (!match) throw new Error("Existing pull request does not match approved content")
-      if (typeof input.expectedHeadSha === "string" && match.head?.sha !== input.expectedHeadSha)
-        throw new Error("Existing pull request head does not match approved publication")
-      await assertApprovedHead()
-      return match
-    }
   }
   await assertApprovedHead()
   return actionRequest(context, input, "/pulls", "POST", {
@@ -440,8 +476,10 @@ export const closePr: IntegrationActionHandler = (input, context) =>
     state: "closed",
   })
 
+/** GitHub refuses the merge when the pull request has moved on from `headSha`. */
 export const mergePr: IntegrationActionHandler = (input, context) =>
   actionRequest(context, input, `/pulls/${positiveInteger(input, "prNumber")}/merge`, "PUT", {
+    sha: requiredString(input, "headSha"),
     merge_method: input.mergeMethod ?? "squash",
     commit_title: input.commitTitle,
     commit_message: input.commitMessage,
@@ -878,9 +916,15 @@ const actionDefinitions = [
     id: "mergePr",
     handler: "mergePr",
     risk: "destructive",
-    required: ["repoFullName", "prNumber"],
+    required: ["repoFullName", "prNumber", "headSha"],
     properties: {
       ...prProperty,
+      headSha: {
+        type: "string",
+        pattern: "^[a-fA-F0-9]{40}$",
+        description:
+          "The head commit that was reviewed (getPullRequest: head.sha). The merge stops when the pull request has newer commits.",
+      },
       mergeMethod: { type: "string", enum: ["merge", "squash", "rebase"] },
       commitTitle: { type: "string" },
       commitMessage: { type: "string" },

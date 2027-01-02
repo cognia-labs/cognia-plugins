@@ -536,7 +536,7 @@
           ],
           "inputSchema": {
             "type": "object",
-            "required": ["repoFullName", "prNumber"],
+            "required": ["repoFullName", "prNumber", "headSha"],
             "properties": {
               "repoFullName": {
                 "type": "string",
@@ -545,6 +545,11 @@
               "prNumber": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "headSha": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{40}$",
+                "description": "The head commit that was reviewed (getPullRequest: head.sha). The merge stops when the pull request has newer commits."
               },
               "mergeMethod": {
                 "type": "string",
