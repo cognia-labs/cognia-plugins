@@ -2,7 +2,7 @@
   "id": "cognia-screenshot",
   "name": "Screenshot",
   "nameKey": "manifest.name",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "icon": "assets/icon.png",
   "description": "Capture a screen / window image — into the chat, onto the clipboard, or back to the agent as a visible image or OCR text.",
   "descriptionKey": "manifest.description",
@@ -54,6 +54,7 @@
       "en": {
         "manifest.name": "Screenshot",
         "manifest.description": "Capture a screen / window image — into the chat, onto the clipboard, or back to the agent as a visible image or OCR text.",
+        "toast.cancelled": "Screenshot cancelled.",
         "toast.captured": "Captured {filename} ({size}).",
         "toast.copied": "Copied to clipboard.",
         "toast.failed": "Screenshot failed: {error}.",
@@ -75,6 +76,7 @@
       "zh-CN": {
         "manifest.name": "截图",
         "manifest.description": "截取屏幕或窗口图像——发送到对话、复制到剪贴板，或以可见图像或 OCR 文本交还给 Agent。",
+        "toast.cancelled": "已取消截图。",
         "toast.captured": "已截取 {filename}（{size}）。",
         "toast.copied": "已复制到剪贴板。",
         "toast.failed": "截图失败：{error}。",

@@ -549,6 +549,63 @@ describe("computer-use plugin teardown", () => {
   })
 })
 
+describe("intent and cancellation before desktop dispatch", () => {
+  it.each(["", "   ", "\t\n\u3000", undefined])(
+    "rejects an empty click query %p before OCR",
+    async (query) => {
+      const tool = await getTool("click_text")
+      await expect(tool.execute({ query, state: buildRevision() }, { config: {} })).rejects.toThrow(
+        /query/
+      )
+      expect(mockedAutomation.clickText).not.toHaveBeenCalled()
+    }
+  )
+
+  it("publishes the nonempty click query constraint without changing find_text discovery", async () => {
+    const click = await getTool("click_text")
+    expect(click.definition.parametersSchema).toMatchObject({
+      properties: { query: { type: "string", minLength: 1, pattern: "\\S" } },
+    })
+    await (await getTool("find_text")).execute({ state: buildRevision() }, { config: {} })
+    expect(mockedAutomation.findText).toHaveBeenCalledWith(
+      expect.objectContaining({ state: buildRevision() }),
+      {}
+    )
+  })
+
+  it("passes the live signal alongside action origin and does not lose an already-dispatched receipt", async () => {
+    const tool = await getTool("perform_action")
+    const controller = new AbortController()
+    const request = { action: { kind: "click" } }
+    const receipt = { ok: true, applied: true }
+    mockedAutomation.performAction.mockImplementationOnce(async () => {
+      controller.abort()
+      return receipt
+    })
+    expect(
+      await tool.execute({ request }, { config: {}, sessionId: "chat", signal: controller.signal })
+    ).toBe(receipt)
+    expect(mockedAutomation.performAction).toHaveBeenCalledWith(request, {
+      sessionId: "chat",
+      signal: controller.signal,
+    })
+  })
+
+  it("cancels a pending wait and prevents subsequent desktop dispatch", async () => {
+    const wait = await getTool("wait")
+    const perform = await getTool("perform_action")
+    const controller = new AbortController()
+    const context = { config: {}, signal: controller.signal }
+    const pending = wait.execute({ durationMs: 75 }, context)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    await expect(perform.execute({ request: {} }, context)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(mockedAutomation.performAction).not.toHaveBeenCalled()
+  })
+})
+
 describe("click_text when several blocks read the same", () => {
   it("tells the model that a repeated text needs an occurrence", async () => {
     const { definition } = await getTool("click_text")

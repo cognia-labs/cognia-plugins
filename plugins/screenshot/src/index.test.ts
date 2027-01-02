@@ -36,7 +36,10 @@ const makeI18n = () => ({
 type ToolDefinition = { timeoutMs?: number; requiresApproval?: boolean }
 
 const makeCtx = () => {
-  const tools: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {}
+  const tools: Record<
+    string,
+    (args: Record<string, unknown>, context?: { signal: AbortSignal }) => Promise<unknown>
+  > = {}
   const definitions: Record<string, ToolDefinition> = {}
   const i18n = makeI18n()
   const ctx: Partial<PluginContext> = {
@@ -52,7 +55,10 @@ const makeCtx = () => {
       }: {
         name: string
         definition: ToolDefinition
-        execute: (args: Record<string, unknown>) => Promise<unknown>
+        execute: (
+          args: Record<string, unknown>,
+          context?: { signal: AbortSignal }
+        ) => Promise<unknown>
       }) => {
         tools[name] = execute
         definitions[name] = definition
@@ -216,8 +222,6 @@ describe("screenshot (built-in)", () => {
     ;(ctx as { ui?: unknown }).ui = { showToast }
     const hooks = await screenshotPlugin.activate?.(ctx)
     const outcome = await hooks?.onCommand?.("screenshot", [])
-    // The host clipboard bridge is the permissioned path — the WebView
-    // navigator.clipboard.write is only the browser-shell fallback.
     expect(writeImageMock).toHaveBeenCalledTimes(1)
     expect(writeImageMock.mock.calls[0][0]).toBeInstanceOf(Uint8Array)
     expect(writeImageMock.mock.calls[0][1]).toBe("png")
@@ -622,5 +626,121 @@ describe("screenshot (built-in)", () => {
     const { ctx } = makeCtx()
     await screenshotPlugin.deactivate?.(ctx)
     expect(screenshotPlugin.deactivate).toBeUndefined()
+  })
+})
+
+describe("capture cancellation at asynchronous boundaries", () => {
+  it.each(["slash", "tool"])(
+    "stops %s before reading or copying a picker result after cancellation",
+    async (mode) => {
+      const { ctx, tools } = makeCtx()
+      const hooks = await screenshotPlugin.activate(ctx)
+      const controller = new AbortController()
+      const arrayBuffer = jest.fn(mockFile.arrayBuffer)
+      captureMock.mockImplementationOnce(async () => {
+        controller.abort()
+        return { ...mockFile, arrayBuffer }
+      })
+      const context = { signal: controller.signal }
+      const result =
+        mode === "slash"
+          ? await hooks?.onCommand?.("screenshot", [], context)
+          : await tools.take_screenshot({ copyToClipboard: true }, context)
+      expect(arrayBuffer).not.toHaveBeenCalled()
+      expect(writeImageMock).not.toHaveBeenCalled()
+      expect(appendPartMock).not.toHaveBeenCalled()
+      expect(ctx.ui.showToast).not.toHaveBeenCalled()
+      expect(result).toMatchObject(
+        mode === "slash"
+          ? { handled: true, message: LOCALES.en["toast.cancelled"] }
+          : { ok: false, error: "aborted" }
+      )
+    }
+  )
+
+  it.each(["slash", "tool"])(
+    "keeps the %s cancellation signal attached during clipboard approval",
+    async (mode) => {
+      const { ctx, tools } = makeCtx()
+      const hooks = await screenshotPlugin.activate(ctx)
+      const controller = new AbortController()
+      const context = { signal: controller.signal }
+      captureMock.mockResolvedValue(mockFile)
+      if (mode === "slash") await hooks?.onCommand?.("screenshot", [], context)
+      else await tools.take_screenshot({ copyToClipboard: true }, context)
+      expect(writeImageMock).toHaveBeenCalledWith(expect.any(Uint8Array), "png", context)
+    }
+  )
+
+  it("does not attach or announce a screenshot cancelled while copying", async () => {
+    const { ctx } = makeCtx()
+    const hooks = await screenshotPlugin.activate(ctx)
+    const controller = new AbortController()
+    captureMock.mockResolvedValue(mockFile)
+    writeImageMock.mockImplementationOnce(async () => {
+      controller.abort()
+    })
+    const result = await hooks?.onCommand?.("screenshot", [], { signal: controller.signal })
+    expect(writeImageMock).toHaveBeenCalledTimes(1)
+    expect(appendPartMock).not.toHaveBeenCalled()
+    expect(ctx.ui.showToast).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ handled: true, message: LOCALES.en["toast.cancelled"] })
+  })
+
+  it("avoids capture and content blocks for an already aborted native call", async () => {
+    const { ctx, tools } = makeCtx()
+    await screenshotPlugin.activate(ctx)
+    const controller = new AbortController()
+    controller.abort()
+    expect(
+      await tools.take_screenshot(
+        { mode: "native", copyToClipboard: true },
+        { signal: controller.signal }
+      )
+    ).toEqual({ ok: false, error: "aborted" })
+    expect(screenshotMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("single host clipboard and OCR cancellation", () => {
+  it.each(["NOT_SUPPORTED", "DENIED"])(
+    "never retries a %s clipboard result outside the host",
+    async (code) => {
+      const { ctx, tools } = makeCtx()
+      await screenshotPlugin.activate(ctx)
+      const write = jest.fn()
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+      const item = Object.getOwnPropertyDescriptor(globalThis, "ClipboardItem")
+      Object.defineProperty(navigator, "clipboard", { value: { write }, configurable: true })
+      Object.defineProperty(globalThis, "ClipboardItem", { value: class {}, configurable: true })
+      try {
+        captureMock.mockResolvedValue(mockFile)
+        writeImageMock.mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+        const result = (await tools.take_screenshot({ copyToClipboard: true })) as {
+          content: { text: string }[]
+        }
+        expect(writeImageMock).toHaveBeenCalledTimes(1)
+        expect(write).not.toHaveBeenCalled()
+        expect(JSON.parse(result.content[0].text)).toMatchObject({ copiedToClipboard: false })
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard)
+        else Reflect.deleteProperty(navigator, "clipboard")
+        if (item) Object.defineProperty(globalThis, "ClipboardItem", item)
+        else Reflect.deleteProperty(globalThis, "ClipboardItem")
+      }
+    }
+  )
+  it("does not start OCR when the capture is cancelled", async () => {
+    const { ctx, tools } = makeCtx()
+    await screenshotPlugin.activate(ctx)
+    const controller = new AbortController()
+    captureMock.mockImplementationOnce(async () => {
+      controller.abort()
+      return mockFile
+    })
+    expect(
+      await tools.extract_screenshot_ocr({ includeImage: true }, { signal: controller.signal })
+    ).toEqual({ ok: false, error: "aborted" })
+    expect(extractMock).not.toHaveBeenCalled()
   })
 })

@@ -22,6 +22,7 @@ describe("remote-desktop-web-console plugin", () => {
   it("ships a manifest that matches its package and asks only to provide", () => {
     expect(manifest.id).toBe(PLUGIN_ID)
     expect(packagedManifest.permissions).toEqual(["remote-desktop:provide"])
+    expect(packagedManifest.activationEvents).toEqual(["onView:remote-desktop"])
     expect(findPluginManifestParityIssues(manifest, packagedManifest as never)).toEqual([])
     expect(defaultPlugin.manifest.id).toBe(manifest.id)
     const zh = packagedManifest.i18n.locales["zh-CN"] as Record<string, string>

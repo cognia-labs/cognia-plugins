@@ -15,10 +15,7 @@
  * the PNG to the clipboard; the agent tool only does so when the call passes
  * `copyToClipboard: true`, so a model taking a frame to look at never
  * overwrites what the user copied. The copy goes through the permissioned
- * `ctx.clipboard.writeImage` host API, falling back to `navigator.clipboard`
- * on the browser shell where the native bridge doesn't exist. Failures are
- * returned as `{ ok: false, error }` rather than thrown so the manager records
- * them as tool diagnostics rather than fatal exceptions.
+ * `ctx.clipboard.writeImage` host API on desktop and in the browser.
  *
  * Every user-facing string lives in plugin.json's `i18n` bundle: the command
  * reply and toasts through `ctx.i18n.t`, the cards through
@@ -142,10 +139,13 @@ function normalizeNativeOpts(args?: Record<string, unknown>): NativeCaptureOpts 
 async function captureImage(
   automation: CaptureHost,
   mode: CaptureMode,
-  nativeOpts?: NativeCaptureOpts
+  nativeOpts?: NativeCaptureOpts,
+  signal?: AbortSignal
 ): Promise<CapturedImage | null> {
+  signal?.throwIfAborted()
   if (mode === "native") {
     const shot = await automation.screenshot(nativeOpts)
+    signal?.throwIfAborted()
     const bytes = base64ToBytes(shot.bytes)
     const format = shot.format === "jpeg" ? "jpeg" : "png"
     return {
@@ -157,41 +157,16 @@ async function captureImage(
     }
   }
   const file = await automation.captureDisplay()
+  signal?.throwIfAborted()
   if (!file) return null
   const bytes = new Uint8Array(await file.arrayBuffer())
+  signal?.throwIfAborted()
   return {
     filename: file.name,
     size: file.size,
     base64: bytesToBase64(bytes),
     mimeType: file.type || "image/png",
     bytes,
-  }
-}
-
-async function copyImageToClipboard(
-  image: CapturedImage,
-  clipboard: PluginContext["clipboard"]
-): Promise<boolean> {
-  // Prefer the permissioned host API: on Tauri it routes to the native
-  // clipboard, where the WebView's navigator.clipboard.write is unavailable.
-  try {
-    await clipboard.writeImage(image.bytes, image.mimeType === "image/jpeg" ? "jpeg" : "png")
-    return true
-  } catch {
-    // The browser shell has no native clipboard bridge (NOT_SUPPORTED) —
-    // fall through to the WebView API, which does work there.
-  }
-  if (typeof navigator === "undefined" || !navigator.clipboard?.write) {
-    return false
-  }
-  try {
-    const item = new ClipboardItem({
-      [image.mimeType]: new Blob([image.bytes as BlobPart], { type: image.mimeType }),
-    })
-    await navigator.clipboard.write([item])
-    return true
-  } catch {
-    return false
   }
 }
 
@@ -214,19 +189,42 @@ interface PerformCaptureOpts {
    */
   copyToClipboard: boolean
   native?: NativeCaptureOpts
+  signal?: AbortSignal
 }
 
 async function performCapture(
-  ctx: Pick<PluginContext, "automation" | "clipboard">,
+  ctx: {
+    automation: PluginContext["automation"]
+    clipboard: {
+      writeImage(
+        data: Uint8Array,
+        format: "png" | "jpeg",
+        options?: { signal: AbortSignal }
+      ): Promise<void>
+    }
+  },
   mode: CaptureMode,
   opts: PerformCaptureOpts
 ): Promise<CaptureResult> {
   try {
-    const image = await captureImage(ctx.automation, mode, opts.native)
+    const image = await captureImage(ctx.automation, mode, opts.native, opts.signal)
+    opts.signal?.throwIfAborted()
     if (!image) {
       return { ok: false, error: "user-cancelled-or-unsupported" }
     }
-    const copied = opts.copyToClipboard ? await copyImageToClipboard(image, ctx.clipboard) : false
+    let copied = false
+    if (opts.copyToClipboard) {
+      try {
+        const format = image.mimeType === "image/jpeg" ? "jpeg" : "png"
+        if (opts.signal)
+          await ctx.clipboard.writeImage(image.bytes, format, { signal: opts.signal })
+        else await ctx.clipboard.writeImage(image.bytes, format)
+        copied = true
+      } catch {
+        copied = false
+      }
+      opts.signal?.throwIfAborted()
+    }
     return {
       ok: true,
       filename: image.filename,
@@ -236,6 +234,7 @@ async function performCapture(
       copiedToClipboard: copied,
     }
   } catch (err) {
+    if (opts.signal?.aborted) return { ok: false, error: "aborted" }
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
@@ -316,7 +315,7 @@ async function performCaptureOcr(
 > {
   try {
     if (signal?.aborted) return { ok: false, error: "aborted" }
-    const image = await captureImage(ctx.automation, mode, nativeOpts)
+    const image = await captureImage(ctx.automation, mode, nativeOpts, signal)
     if (signal?.aborted) return { ok: false, error: "aborted" }
     if (!image) return { ok: false, error: "user-cancelled-or-unsupported" }
     const result = await ctx.ocr.extract({
@@ -347,6 +346,7 @@ async function performCaptureOcr(
       ...buildOcrSecurityEnvelope(result, "screen"),
     }
   } catch (err) {
+    if (signal?.aborted) return { ok: false, error: "aborted" }
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
@@ -427,9 +427,10 @@ const definition = definePlugin({
           },
           timeoutMs: CAPTURE_TOOL_TIMEOUT_MS,
         },
-        execute: async (args) =>
+        execute: async (args, context) =>
           captureToToolResult(
             await performCapture(ctx, normalizeMode(args.mode), {
+              signal: context?.signal,
               copyToClipboard: args.copyToClipboard === true,
               native: normalizeNativeOpts(args),
             })
@@ -525,7 +526,11 @@ const definition = definePlugin({
         // `/screenshot native` skips the picker (desktop only); anything else
         // — including a stray token — keeps the consent-by-picker default.
         const mode: CaptureMode = args?.includes("native") ? "native" : "picker"
-        const result = await performCapture(ctx, mode, { copyToClipboard: true })
+        const result = await performCapture(ctx, mode, {
+          copyToClipboard: true,
+          signal: context?.signal,
+        })
+        if (context?.signal?.aborted) return { handled: true, message: t("toast.cancelled") }
         if (!result.ok || !result.base64) {
           const message = t("toast.failed", {
             error: result.error ?? t("toast.unknownError"),
@@ -537,7 +542,6 @@ const definition = definePlugin({
           filename: result.filename ?? "screenshot.png",
           size: formatSize(result.size ?? 0),
         })}${result.copiedToClipboard ? ` ${t("toast.copied")}` : ""}`
-        ctx.ui.showToast(message, "success")
         // Hand the capture to the conversation: the same content blocks the
         // tool emits (JSON caption + image), as a `screenshot-result` part the
         // registered renderer draws and localizes. Target the session the
@@ -550,6 +554,7 @@ const definition = definePlugin({
           },
           context?.sessionId ? { sessionId: context.sessionId } : undefined
         )
+        ctx.ui.showToast(message, "success")
         if (partId == null) {
           ctx.logger.warn("screenshot: no chat session to attach the capture to")
           return { handled: true, message: `${message} ${t("toast.notAttached")}` }

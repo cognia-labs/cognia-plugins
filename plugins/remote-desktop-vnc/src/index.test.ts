@@ -20,6 +20,7 @@ describe("remote-desktop-vnc plugin", () => {
   it("ships a manifest that matches its package and asks only to provide", () => {
     expect(manifest.id).toBe("cognia-remote-desktop-vnc")
     expect(packagedManifest.permissions).toEqual(["remote-desktop:provide"])
+    expect(packagedManifest.activationEvents).toEqual(["onView:remote-desktop"])
     expect(findPluginManifestParityIssues(manifest, packagedManifest as never)).toEqual([])
     expect(defaultPlugin.manifest.id).toBe(manifest.id)
   })

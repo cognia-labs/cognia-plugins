@@ -2,7 +2,7 @@
   "id": "cognia-computer-use",
   "name": "Computer Use",
   "nameKey": "manifest.name",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "icon": "assets/icon.png",
   "description": "Revision-bound native app automation through the shared Cognia automation core.",
   "descriptionKey": "manifest.description",

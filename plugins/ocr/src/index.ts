@@ -54,6 +54,7 @@ type SourceKind = OcrSourceKind | "attachment_id" | "file_path"
 
 interface OcrPluginConfig {
   signal?: AbortSignal
+  attachmentResolver?: (id: string) => Promise<{ blob: Blob; mimeType: string }>
   runtime?: Pick<PluginContext["ocr"], "extract" | "extractFile" | "extractScreen" | "isReady">
 }
 
@@ -142,8 +143,24 @@ export async function runOcrTool(
     if (kind !== "data_url" && kind !== "attachment_id") {
       return { ok: false, error: `Unknown source kind: ${String(kind)}` }
     }
-    const mapped = mapToolSource(kind, value)
-    if (!mapped) return { ok: false, error: `\`source.value\` is required for kind "${kind}".` }
+    if (typeof value !== "string" || !value.trim()) {
+      return { ok: false, error: `\`source.value\` is required for kind "${kind}".` }
+    }
+    let mapped: OcrInput["source"]
+    if (kind === "attachment_id") {
+      if (!config.attachmentResolver) {
+        return {
+          ok: false,
+          code: "attachment_unavailable",
+          error: "Attachments are unavailable here. Use a workspace file path or a data URL.",
+        }
+      }
+      const { blob, mimeType } = await config.attachmentResolver(value)
+      if (signal?.aborted) return { ok: false, error: "OCR cancelled.", code: "aborted" }
+      mapped = { kind: "blob", blob, mimeType }
+    } else {
+      mapped = { kind: "data-url", dataUrl: value, mimeType: extractMime(value) }
+    }
     const ocrInput: OcrInput = {
       source: mapped,
       ...options,
@@ -153,16 +170,6 @@ export async function runOcrTool(
   } catch (err) {
     return failure(err)
   }
-}
-
-function mapToolSource(
-  kind: "data_url" | "attachment_id",
-  value: string | undefined
-): OcrInput["source"] | null {
-  if (typeof value !== "string" || value.length === 0) return null
-  return kind === "attachment_id"
-    ? { kind: "attachment-id", attachmentId: value }
-    : { kind: "data-url", dataUrl: value, mimeType: extractMime(value) }
 }
 
 function extractMime(dataUrl: string): string {

@@ -193,7 +193,7 @@ const CLICK_TEXT_SCHEMA = {
   required: ["query", "state"],
   properties: {
     state: OCR_STATE_SCHEMA,
-    query: { type: "string" },
+    query: { type: "string", minLength: 1, pattern: "\\S" },
     occurrence: {
       type: "integer",
       minimum: 1,
@@ -467,12 +467,24 @@ function buildPluginTools(
         requiresApproval: false,
         parametersSchema: WAIT_SCHEMA as unknown as Record<string, unknown>,
       },
-      execute: async (args) => {
+      execute: async (args, context) => {
+        const signal = context?.signal
+        signal?.throwIfAborted()
         const requested = Number((args as { durationMs?: unknown }).durationMs ?? 0)
         const durationMs = Number.isFinite(requested)
           ? Math.min(Math.max(Math.round(requested), WAIT_MIN_MS), WAIT_MAX_MS)
           : WAIT_MIN_MS
-        await new Promise((resolve) => setTimeout(resolve, durationMs))
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            clearTimeout(timer)
+            reject(signal?.reason)
+          }
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", abort)
+            resolve()
+          }, durationMs)
+          signal?.addEventListener("abort", abort, { once: true })
+        })
         return { waitedMs: durationMs }
       },
     }),
@@ -505,6 +517,9 @@ function buildPluginTools(
       execute: async (args, context) => {
         const input = args as unknown as Parameters<PluginContext["automation"]["clickText"]>[0]
         if (!input.state) throw new Error("click_text requires state from get_app_state")
+        if (typeof input.query !== "string" || !input.query.trim())
+          throw new Error("click_text requires a non-empty query. Use find_text to list text.")
+        context?.signal?.throwIfAborted()
         return automation.clickText({ ...input, signal: context?.signal }, origin(context))
       },
     }),

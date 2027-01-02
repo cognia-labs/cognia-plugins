@@ -279,3 +279,67 @@ describe("OCR plugin activation", () => {
     expect(Object.keys(locales["zh-CN"]).sort()).toEqual(Object.keys(locales.en).sort())
   })
 })
+
+describe("OCR attachment resolution boundaries", () => {
+  it("treats names prefixed with att_ as ordinary files", async () => {
+    const runtime = makeRuntime()
+    expect(await runOcrTool({ path: "att_demo.pdf" }, { runtime })).toMatchObject({
+      ok: true,
+      provenance: { sourceKind: "file_path" },
+    })
+    expect(runtime.extractFile).toHaveBeenCalledWith("att_demo.pdf", expect.any(Object))
+    expect(runtime.extract).not.toHaveBeenCalled()
+  })
+
+  it("does not send unresolvable attachment ids to the registered host tool", async () => {
+    const { ctx, registerTool, runtime } = makeCtx()
+    await ocrPluginDefinition.activate(ctx)
+    const tool = registerTool.mock.calls[0][0]
+    expect(
+      await tool.execute({ source: { kind: "attachment_id", value: "att_demo" } })
+    ).toMatchObject({
+      ok: false,
+      code: "attachment_unavailable",
+      error: expect.stringMatching(/path/),
+    })
+    expect(runtime.extract).not.toHaveBeenCalled()
+    expect(runtime.extractFile).not.toHaveBeenCalled()
+  })
+
+  it("passes a resolved blob and truthful provenance when the caller supplies a resolver", async () => {
+    const runtime = makeRuntime()
+    const blob = new Blob(["example"], { type: "image/png" })
+    const attachmentResolver = jest.fn(async () => ({ blob, mimeType: blob.type }))
+    const result = await runOcrTool(
+      { source: { kind: "attachment_id", value: "att_demo" } },
+      { runtime, attachmentResolver }
+    )
+    expect(attachmentResolver).toHaveBeenCalledWith("att_demo")
+    expect(runtime.extract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: { kind: "blob", blob, mimeType: "image/png" },
+      })
+    )
+    expect(result).toMatchObject({ ok: true, provenance: { sourceKind: "attachment_id" } })
+  })
+
+  it("stops before OCR when resolving the attachment was cancelled", async () => {
+    const runtime = makeRuntime()
+    const controller = new AbortController()
+    const attachmentResolver = async () => {
+      controller.abort()
+      return { blob: new Blob(["example"]), mimeType: "image/png" }
+    }
+    expect(
+      await runOcrTool(
+        { source: { kind: "attachment_id", value: "att_demo" } },
+        {
+          runtime,
+          attachmentResolver,
+          signal: controller.signal,
+        }
+      )
+    ).toMatchObject({ ok: false, code: "aborted" })
+    expect(runtime.extract).not.toHaveBeenCalled()
+  })
+})

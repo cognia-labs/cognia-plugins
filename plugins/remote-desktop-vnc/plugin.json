@@ -3,7 +3,7 @@
   "name": "VNC Remote Desktop",
   "icon": "assets/icon.png",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Opens VNC servers (TigerVNC, x11vnc, macOS Screen Sharing, RealVNC with VNC password) from the devices console on desktop, Web and phone. The Host connects and authenticates; the viewer only ever sees an authenticated stream.",
   "descriptionKey": "manifest.description",
   "type": "frontend",
@@ -18,7 +18,7 @@
     "cognia": ">=0.1.0"
   },
   "permissions": ["remote-desktop:provide"],
-  "activationEvents": ["startup"],
+  "activationEvents": ["onView:remote-desktop"],
   "runtimeCompatibility": {
     "browser": {
       "availability": "supported",
