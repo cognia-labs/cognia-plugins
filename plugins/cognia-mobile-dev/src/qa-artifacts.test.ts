@@ -1,6 +1,7 @@
 import { QaArtifacts } from "./qa-artifacts"
 import type { QaImage, QaReport } from "./qa-scenarios"
-const image: QaImage = { mimeType: "image/png", data: btoa("\x89PNG\r\n\x1a\n"), byteLength: 8 }
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aOb0AAAAASUVORK5CYII="
+const image: QaImage = { mimeType: "image/png", data: png, byteLength: atob(png).length }
 const report: QaReport = {
   runId: "r/../x",
   scenarioId: "recipe",
@@ -81,7 +82,7 @@ test("explicit export defaults to metadata; explicit include images creates same
   const result = await f.archive.exportReport("chat", report.runId)
   expect(result).toEqual({ artifactId: "artifact-1", runId: report.runId, imageCount: 0 })
   const first = f.createArtifact.mock.calls[0][0] as { sessionId: string; content: string }
-  expect(first.sessionId).toBe("chat")
+  expect(first).toMatchObject({ sessionId: "chat", kind: "qa-report", schemaVersion: 1 })
   expect(JSON.parse(first.content).images).toBeUndefined()
   await f.archive.exportReport("chat", report.runId, true)
   expect(
@@ -121,4 +122,63 @@ test("readback rejects corrupt archive and failed move does not pretend persiste
   await expect(f.archive.load("chat", report.runId)).rejects.toThrow("Invalid QA archive")
   await expect(f.archive.forget("chat", report.runId)).rejects.toThrow("Invalid QA archive")
   expect(f.data.has(key)).toBe(true)
+})
+
+test("a cancelled export never commits the QA result after reading an archive", async () => {
+  const f = fixture()
+  await f.archive.save("chat", report, () => image)
+  const controller = new AbortController()
+  f.createArtifact.mockImplementationOnce(async (options) => {
+    await Promise.resolve()
+    controller.abort()
+    ;(options as { signal?: AbortSignal }).signal?.throwIfAborted()
+    return "unexpected"
+  })
+  await expect(
+    f.archive.exportReport("chat", report.runId, true, controller.signal)
+  ).rejects.toMatchObject({ name: "AbortError" })
+  await expect(
+    f.archive.exportReport("chat", report.runId, false, controller.signal)
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(f.createArtifact).toHaveBeenCalledTimes(1)
+})
+
+test("panel exports without a tool run still stop when the plugin is deactivated", async () => {
+  const f = fixture()
+  const controller = new AbortController()
+  Object.assign(f.host, { lifecycle: { signal: controller.signal } })
+  await f.archive.save("chat", report, () => image)
+  controller.abort()
+  await expect(f.archive.exportReport("chat", report.runId)).rejects.toMatchObject({
+    name: "AbortError",
+  })
+  expect(f.createArtifact).not.toHaveBeenCalled()
+})
+
+test("PNG header and length alone cannot validate truncated archive evidence", async () => {
+  const f = fixture()
+  const broken = { ...image, data: btoa(atob(image.data).slice(0, -1) + "x") }
+  await expect(f.archive.save("chat", report, () => broken)).rejects.toThrow("bytes do not match")
+  expect(f.data.size).toBe(0)
+})
+test("cancelled local save before publication removes its temporary archive", async () => {
+  const f = fixture(), ctrl = new AbortController()
+  const write = f.fs.writeText.getMockImplementation()!
+  f.fs.writeText.mockImplementationOnce(async (path, content) => {
+    await write(path, content)
+    ctrl.abort()
+  })
+  await expect(f.archive.save("chat", report, () => image, ctrl.signal)).rejects.toMatchObject({ name: "AbortError" })
+  expect(f.fs.move).not.toHaveBeenCalled()
+  expect(f.data.size).toBe(0)
+})
+test("a successful move keeps a truthful receipt even if cancellation arrives after commit", async () => {
+  const f = fixture(), ctrl = new AbortController()
+  const move = f.fs.move.getMockImplementation()!
+  f.fs.move.mockImplementationOnce(async (from, to) => {
+    await move(from, to)
+    ctrl.abort()
+  })
+  await expect(f.archive.save("chat", report, () => image, ctrl.signal)).resolves.toMatchObject({ saved: true })
+  expect(await f.archive.load("chat", report.runId)).toEqual(report)
 })

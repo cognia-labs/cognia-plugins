@@ -252,3 +252,11 @@ test("installed iOS runtime inventory is read-only and explicitly not readiness"
     expect.objectContaining({ args: ["simctl", "list", "runtimes", "available", "--json"] }),
   )
 })
+
+test("an unconfirmed owned preview may not open even if something answers its health endpoint", async () => {
+  const { m, browser } = fixture()
+  await m.bind("chat", d)
+  jest.spyOn(m.previews, "state").mockReturnValue({ port: 3201, device: d.id, ready: false, error: "Owned preview stop unconfirmed" })
+  await expect(m.preview("chat")).rejects.toThrow("stop unconfirmed")
+  expect(browser.openPane).not.toHaveBeenCalled()
+})

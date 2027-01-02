@@ -2,7 +2,7 @@
   "id": "cognia-mobile-dev",
   "name": "Mobile Dev",
   "nameKey": "manifest.name",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "description": "Local mobile development orchestrated by Cognia native Workflow, exact device/worktree binding, native builds and QA",
   "descriptionKey": "manifest.description",
   "type": "frontend",

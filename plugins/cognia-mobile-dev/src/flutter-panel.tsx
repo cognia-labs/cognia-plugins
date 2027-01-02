@@ -24,7 +24,7 @@ export function FlutterPanel({ runtime, session }: { runtime: MobileRuntime; ses
     [logs, setLogs] = useState(""),
     [expand, setExpand] = useState(false),
     [receipt, setReceipt] = useState<unknown>(null)
-  const active = status && ["preparing", "starting", "running"].includes(status.phase)
+  const active = status && (status.ownsProcess || ["preparing", "starting", "running"].includes(status.phase))
   useEffect(() => {
     const timer = setInterval(() => {
       setStatus(f.status(session))

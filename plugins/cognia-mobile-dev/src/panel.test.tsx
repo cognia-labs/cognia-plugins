@@ -88,6 +88,15 @@ function uiFixture() {
   })
   return { ctx, dispose, spawn, acquire, get }
 }
+function renderSession(sessionId: string) {
+  render(
+    <MobilePanel
+      workbenchInstanceId={`workbench:${sessionId}`}
+      resource={{ kind: "session", sessionId, capabilities: [] }}
+      active
+    />
+  )
+}
 async function bind() {
   fireEvent.click(screen.getByRole("button", { name: "Refresh running devices" }))
   await choose("Device", /5554/)
@@ -97,7 +106,7 @@ test("actual exported panel: discover -> bind without preview -> choose explicit
   const f = uiFixture()
   try {
     await definition.activate(f.ctx)
-    render(<MobilePanel {...({ resource: { kind: "session", sessionId: "chat-a" } } as never)} />)
+    renderSession("chat-a")
     await choose("Platform", "Android Emulator")
     await bind()
     const worktree = await screen.findByLabelText("Opened worktree (absolute path)")
@@ -123,7 +132,7 @@ test("v0.3 exported panel exposes real AVD discovery, package detection, exact s
   const f = uiFixture()
   try {
     await definition.activate(f.ctx)
-    render(<MobilePanel {...({ resource: { kind: "session", sessionId: "chat-new" } } as never)} />)
+    renderSession("chat-new")
     await choose("Platform", "Android Emulator")
     fireEvent.click(screen.getByRole("button", { name: "Android virtual devices" }))
     fireEvent.click(screen.getByRole("button", { name: "List installed AVDs" }))
@@ -231,7 +240,7 @@ test("v0.4 exported UI confirms Flutter package, saves/runs exact QA scenario, a
   })
   try {
     await definition.activate(ctx)
-    render(<MobilePanel {...({ resource: { kind: "session", sessionId: "chat-v04" } } as never)} />)
+    renderSession("chat-v04")
     await choose("Platform", "Android Emulator")
     fireEvent.click(screen.getByRole("button", { name: "Refresh running devices" }))
     await choose("Device", /5554/)
@@ -298,9 +307,7 @@ test("native installer preference sets initial platform, first use only reads PA
   try {
     await definition.activate(ctx)
     expect(execute).not.toHaveBeenCalled()
-    render(
-      <MobilePanel {...({ resource: { kind: "session", sessionId: "setup-chat" } } as never)} />,
-    )
+    renderSession("setup-chat")
     await waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
     expect(execute.mock.calls[0][0]).toBe("which")
     expect(execute.mock.calls[0][1].args).toContain("serve-avd")
@@ -328,9 +335,7 @@ test("actual Mobile Dev exposes archive and recovery tools even without a device
   const f = uiFixture()
   try {
     await definition.activate(f.ctx)
-    render(
-      <MobilePanel {...({ resource: { kind: "session", sessionId: "archive-chat" } } as never)} />,
-    )
+    renderSession("archive-chat")
     fireEvent.click(screen.getByRole("button", { name: "QA report archive & export" }))
     expect(
       screen.getByRole("button", { name: "Save this report locally with evidence" }),

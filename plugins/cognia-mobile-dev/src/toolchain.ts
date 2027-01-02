@@ -29,6 +29,7 @@ const node = "https://nodejs.org/en/download"
 const flutter = "https://docs.flutter.dev/install"
 const shared: Tool[] = [
   { name: "node", category: "javascript", requiredFor: ["javascript"], documentation: node },
+  { name: "lsof", category: "listener-ownership", requiredFor: ["javascript"], documentation: "https://github.com/lsof-org/lsof" },
   { name: "flutter", category: "flutter", requiredFor: ["flutter"], documentation: flutter },
 ]
 const catalog: Record<Platform, Tool[]> = {
@@ -92,7 +93,7 @@ const catalog: Record<Platform, Tool[]> = {
       requiredFor: ["preview"],
       documentation: "https://github.com/hsandhu/serve-avd",
     },
-    ...shared,
+    ...shared.map((tool) => tool.name === "lsof" ? { ...tool, requiredFor: ["preview", "javascript"] as const } : tool),
   ],
 }
 

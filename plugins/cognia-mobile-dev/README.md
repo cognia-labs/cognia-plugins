@@ -145,8 +145,14 @@ Manual → Find → Tap → Wait / Assert → Screenshot
 
 锁定依赖操作可能运行项目自己的安装生命周期脚本和访问网络，因此一定要审核具体项目和计划后才执行。项目依赖未知、monorepo/nested workspace 共享所有权或 lockfile/包管理器版本变化均拒绝，单独确认真正共享根目录后方可扩展；不得自动 fallback 到 npx 或全局安装。取消不还原部分文件。
 
-Host/上游未提供安全闭环的能力不冒充实现：serve-sim 原生录制共享设备、其他客户端能够停止；serve-avd 为实时 Annex-B 视频流而非拥有且可交付的 MP4。SDK files.save 接受 bytes，但 fs.readBinary 限插件虚拟路径且有容量限制，未提供受控 native process 输出路径到受限文件句柄的桥接。不可用 shell/base64 绕过。原生 browser.openPane 只返回布尔，无关闭指定 pane 的所有权句柄。iOS 外部 serve-sim、物理设备、跨进程/长时 daemon、外部 AVD/快照、任意 Unicode/IME 注入仍不承诺。需 Host 或上游提供相应可验证能力后再接线。
+当前锁定 SDK 未暴露新的 Host 实验 persistentProcesses；本插件仍为短时受管进程，不借用内部 API。Android 预览与 AVD 即使读取或停止回执失败，也必须保留自己的 process handle，明确标出未核验、不给其他会话抢占对应资源。Host/上游未提供安全闭环的能力不冒充实现：serve-sim 原生录制共享设备、其他客户端能够停止；serve-avd 为实时 Annex-B 视频流而非拥有且可交付的 MP4。SDK files.save 接受 bytes，但 fs.readBinary 限插件虚拟路径且有容量限制，未提供受控 native process 输出路径到受限文件句柄的桥接。不可用 shell/base64 绕过。原生 browser.openPane 只返回布尔，无关闭指定 pane 的所有权句柄。iOS 外部 serve-sim、物理设备、跨进程/长时 daemon、外部 AVD/快照、任意 Unicode/IME 注入仍不承诺。需 Host 或上游提供相应可验证能力后再接线。
 
 归档权限新增 filesystem:write（仅插件 SDK data dir）及 artifact:write（本聊天明确选择导出）。本次实现及验证没有运行真实设备、下载工具链或执行用户项目。测试人员按 Real Test Matrix 验收。
 
 额外的只读 SDK runtime / AVD inventory 检查与固定 Android 测试键（Enter、Backspace、Tab、Escape、方向、中心键）分别通过明确操作触发；不启动设备、不使用任意键字符串/宿主剪贴板。投递回执不等于 App 结果。
+
+### 0.6.2 候选修正（真实设备待验收）
+
+- 短时进程读取/退出/终止回执分开；终止未核验保留原句柄和冲突资源，明确 Stop 后再释放。失败状态不再允许重新启动覆盖原句柄；Metro 普通 Stop 和 Cleanup 同样会处理本会话创建的 reverse。
+- QA 归档发布前响应取消，发布后返回读回回执；PNG/JPEG 拒绝不完整的头尾结构。导出使用 SDK 公共 kind/schemaVersion，仍是指定聊天的 JSON Artifact；当前锁定 SDK 尚无可证明指定 worktree/project 归属的创建接口，实际归属与取消原子性必须由匹配 Host 验收。
+- Android preview、Metro 工具链检测包含 lsof。依赖安装还是 Host 条件依赖能力的后续工作，不自行下载。

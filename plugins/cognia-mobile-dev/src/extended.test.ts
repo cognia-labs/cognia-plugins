@@ -368,3 +368,29 @@ test("pre-existing reverse is read-only and never deleted; owned reverse with ch
     false,
   )
 })
+
+test("failed AVD stop retains its reservation and refuses to report ready until recovered", async () => {
+  const f = avdFixture()
+  await f.a.start("chat", "Pixel_1", 5554)
+  f.c.dispose.mockRejectedValueOnce(Error("stop receipt lost"))
+  await expect(f.a.stop("chat")).rejects.toThrow("stop unconfirmed")
+  expect(f.a.status("chat")).toMatchObject({ running: true, exit: expect.stringContaining("unconfirmed") })
+  expect(await f.a.readiness("chat")).toMatchObject({ ready: false })
+  await expect(f.a.start("other", "Pixel_1", 5556)).rejects.toThrow("already selected")
+  await f.a.stop("chat")
+  expect(f.a.status("chat")).toMatchObject({ running: false })
+})
+
+test("failed Metro disposal blocks release and a new server until the owned handle is stopped", async () => {
+  const f = metroFixture()
+  await f.d.configure("chat", f.root)
+  await f.d.start("chat", 8081)
+  await new Promise((r) => setTimeout(r, 0))
+  f.c.dispose.mockRejectedValueOnce(Error("stop receipt lost"))
+  await expect(f.d.stop("chat")).rejects.toThrow("stop unconfirmed")
+  expect(f.d.status("chat")).toMatchObject({ phase: "failed", ownsProcess: true })
+  await expect(f.d.releaseAsync("chat")).rejects.toThrow("Stop")
+  await expect(f.d.start("chat", 8081)).rejects.toThrow("Confirm")
+  await f.d.stop("chat")
+  expect(f.d.status("chat")).toMatchObject({ phase: "stopped", ownsProcess: false })
+})

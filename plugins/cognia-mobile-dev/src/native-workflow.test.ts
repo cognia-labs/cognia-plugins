@@ -363,7 +363,7 @@ test("real runtime selects B throughout native tap/assert while simulated active
           },
         },
   }))
-  const post = jest.fn(async () => ({ ok: true, status: 200, data: { ok: true } }))
+  const post = jest.fn(async (_url: string) => ({ ok: true, status: 200, data: { ok: true } }))
   const m = new MobileRuntime({
     shell: { execute },
     network: { get, post },

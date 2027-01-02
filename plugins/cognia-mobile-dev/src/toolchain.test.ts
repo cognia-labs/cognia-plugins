@@ -64,7 +64,7 @@ test("iOS attachment detects only actual iOS candidates; pod and unrelated JS/Fl
 test("Android preview requires serve-avd, not optional AVD creation, AAB, SDK Java or iOS tools", async () => {
   const f = fixture(["adb"], { adb: true })
   const r = await probeToolchain(f.host, "android", "preview", true)
-  expect(r.missing).toEqual(["serve-avd"])
+  expect(r.missing).toEqual(["serve-avd", "lsof"])
   expect(r.sdk).toMatchObject({ kind: "adb", status: "found" })
   expect(r.selectedChecksReady).toBe(false)
   expect(r.tools.find((x) => x.name === "bundletool")).toMatchObject({
@@ -163,7 +163,7 @@ test("real activation hook executes native settings configCandidate, acknowledge
     })
     expect(failed).toMatchObject({
       handled: true,
-      payload: { ok: false, report: { missing: ["serve-avd"] } },
+      payload: { ok: false, report: { missing: ["serve-avd", "lsof"] } },
     })
     expect(await hooks!.onCommand!("other", [])).toBe(false)
     expect(saved).toEqual({ setupPlatform: "ios", setupFeature: "device" })

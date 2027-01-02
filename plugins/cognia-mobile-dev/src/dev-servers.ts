@@ -1,3 +1,4 @@
+import { releaseOwnedChild } from "./owned-child"
 import { openExpo, type ExpoMode } from "./expo-open"
 import { packageManager } from "./native-project"
 import type { PluginContext } from "@cognia/plugin-sdk"
@@ -103,6 +104,7 @@ export class DevServers {
       r && {
         runId: r.id,
         phase: r.phase,
+        ownsProcess: !!r.child,
         port: r.port,
         project: r.project.root,
         framework: r.project.framework,
@@ -126,7 +128,7 @@ export class DevServers {
   }
   active(s: string) {
     const r = this.servers.get(s)
-    return r?.phase === "starting" || r?.phase === "ready"
+    return !!r?.child
   }
   async configure(s: string, path: string) {
     const d = this.binding(s)
@@ -216,7 +218,7 @@ export class DevServers {
     if (
       [...this.servers.values()].some(
         (v) =>
-          ["starting", "ready"].includes(v.phase) && (v.port === port || v.project.root === p.root),
+          !!v.child && (v.port === port || v.project.root === p.root),
       )
     )
       throw Error("A chat already owns this package or port")
@@ -244,7 +246,7 @@ export class DevServers {
         this.closed ||
         [...this.servers.values()].some(
           (v) =>
-            ["starting", "ready"].includes(v.phase) &&
+            !!v.child &&
             (v.port === port || v.project.root === p.root),
         )
       )
@@ -296,10 +298,7 @@ export class DevServers {
             current.message = String(e)
           }
         })
-        .finally(() => {
-          current.child = undefined
-          void child.dispose().catch(() => {})
-        })
+        .then(() => this.releaseChild(current))
       r.pid = await child.ready
       if (this.closed || this.servers.get(s) !== r || r.phase !== "starting")
         throw Error("Dev server did not stay running")
@@ -310,11 +309,24 @@ export class DevServers {
       if (r) {
         r.phase = "failed"
         r.message = String(e)
-        await r.child?.dispose().catch(() => {})
+        await this.releaseChild(r)
       }
       throw e
     } finally {
       this.busy.delete(s)
+    }
+  }
+  private async releaseChild(r: Server) {
+    const child = r.child
+    if (!child) return true
+    try {
+      await releaseOwnedChild(child)
+      if (r.child === child) r.child = undefined
+      return true
+    } catch {
+      r.phase = "failed"
+      r.message = "Owned Metro process stop unconfirmed; retry Stop on this handle"
+      return false
     }
   }
   private async probe(s: string, r: Server) {
@@ -359,7 +371,7 @@ export class DevServers {
         if (e instanceof Error && e.message.includes("not loopback-only")) {
           r.phase = "failed"
           r.message = e.message
-          await r.child?.dispose().catch(() => {})
+          await this.releaseChild(r)
           return
         }
       }
@@ -369,7 +381,7 @@ export class DevServers {
       r.phase = "failed"
       r.message =
         "Unable to verify owned Metro listener; process stopped instead of attaching to a stranger"
-      await r.child?.dispose().catch(() => {})
+      await this.releaseChild(r)
     }
   }
   preparationActive(s: string) {
@@ -504,8 +516,8 @@ export class DevServers {
     try {
       const r = this.servers.get(s)
       const reverse = await this.removeOwnedReverse(s)
-      if (!r || !this.active(s)) return { reverse, stopped: false }
-      await r.child?.dispose()
+      if (!r?.child) return { reverse, stopped: false }
+      if (!(await this.releaseChild(r))) throw Error(r.message)
       r.phase = "stopped"
       r.message = "Stopped the session's owned child; reverse: " + reverse.status
       return { reverse, stopped: true }

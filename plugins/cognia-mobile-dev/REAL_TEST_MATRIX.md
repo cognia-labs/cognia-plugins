@@ -1,4 +1,4 @@
-# Mobile Dev 0.6.0 · 真实设备验收矩阵
+# Mobile Dev 0.6.2 · 真实设备验收矩阵
 
 **状态：实机待测。模拟回归与类型检查不包含真实 native 编译、Host 安装或设备操作。**
 
@@ -39,7 +39,7 @@
 | 13   | SPM only、Pods only、有锁/无锁、混合；使用 SDK59 生成的 SPM 工程                       | 依据实际 project 引用/Package.resolved/Podfile 展示操作；只在确认后运行对应解析；无自动 prebuild --clean、pod update、隐式 workspace 切换                                              |
 | 14   | Gradle dependency task 与 JS package manager/lockfile 冲突                             | 任务图完成不等于所有 APK 依赖已本地化；JS 仅指导安装且明确冲突，不执行 pnpm/npm install                                                                                                |
 | 15   | Expo 与 RN 两份 opened worktree/Metro 端口 8081/8082                                   | CLI 必须来自用户确认的本地包，cwd 正确，PID 监听所选 loopback，/status 健康才 ready；陌生 PID 或 wildcard listener 不复用；自动停止自有不安全进程                                      |
-| 16   | Android reverse 有无既有相同/不同映射，B device 启动后重启                             | 同一映射保留，不同映射拒绝，新的只发 --no-rebind 给 B，验证回读；明确映射停止 Metro 后保留                                                                                             |
+| 16   | Android reverse 有无既有相同/不同映射，B device 启动后重启                             | 同一映射保留，不同映射拒绝，新的只发 --no-rebind 给 B，验证回读；既有映射停止 Metro 后保留；本会话创建的映射普通 Stop Metro 时移除并读回验证                                                                                             |
 | 17   | Expo Go 和 custom client 分别打开；两台模拟器；明确 app ID，项目专有 label             | 只 GET /_expo/open(platform/runtime)，核对 run/worktree/PID/端口/URL/client installation，Android 包精准、iOS OS scheme 路由；前台与 marker 证明分别展示。不把客户端出现当 JS 加载成功 |
 | 18   | 错 scheme、runtime、不同 URL/port/appId、缺 Expo endpoint、未安装客户端                | 没有开放其他 URL 或切换设备；无静默 POST 后端/CLI hotkey 自动选择。旧 URL 形态仅在 GET endpoint 确证时处理                                                                             |
 | 19   | RN/Expo 兼容客户端真实连 Metro 后改 JS 页面文字；再修改原生模块                        | Fast Refresh 真实应用显示变化；不可从 Metro ready 推出客户端已连。原生修改重新构建。原生 relaunch 与 JS reload 区分                                                                    |
@@ -105,3 +105,12 @@
 ## 记录模板
 
 对每项记录：日期、Cognia Host build/commit、插件版本、SDK/CLI 版本、工作树/设备身份（允许脱敏）、实际命令回执、前台或 marker 证据、预期/实际、结果（pass / fail / blocked / not run）、复现条件。若只看到 process ready/命令退出 0，不等于业务操作通过。优先跑 P0 的跨设备隔离、两平台构建、取消及服务归属，再组织 P1。
+
+## 0.6.2 附加验收（未运行实机）
+
+| # | 场景 | 必须满足 |
+|---|---|---|
+| 51 | 已知 owned Android preview、AVD、Metro、Flutter，模拟 Host 读取或释放失败 | 不能把故障视为已停。保留 exact handle，其他会话不能复用冲突资源；待本会话明确 Stop 后确认，才能释放相关工作区。不能停止外部进程。 |
+| 52 | B 会话归档 QA，前台切 A，分别测试取消发生在归档发布与 Artifact 落库前后 | 发布前取消不得留下正式归档；已经发布须保留读回回执。导出只携带 B 会话和 namespaced kind；检查实际 Artifact projectId，不把 B 聊天或选定 worktree 当作项目归属证明。若 Host 仅支持前台归属或旧会话归属不明，记录 blocked，不算通过。 |
+| 53 | Android preview / 两平台 Metro 的 PATH 上缺 lsof | 原生 Settings Test 必须指出监听归属工具缺失；不得允许插件自行安装。外部 iOS preview 不额外要求该工具。 |
+| 54 | QA 截图字节只有 PNG/JPEG 头或尾部损坏，或保存时取消 | 不展示成功截图证据、不发布损坏归档；删除仅本次归档的临时文件。完整签名与结束标志不是像素级解码认证。 |

@@ -1,4 +1,5 @@
 import type { PluginContext } from "@cognia/plugin-sdk"
+import { releaseOwnedChild } from "./owned-child"
 import { admitted } from "./admission"
 type Shell = PluginContext["shell"]
 type Child = ReturnType<Shell["spawn"]>
@@ -124,9 +125,13 @@ export class Avds {
         .catch((e) => {
           current.exit ??= String(e)
         })
-        .finally(() => {
-          release()
-          void child.dispose().catch(() => {})
+        .then(async () => {
+          try {
+            await releaseOwnedChild(child)
+            release()
+          } catch {
+            current.exit = "Owned emulator stop unconfirmed; retry Stop on this handle"
+          }
         })
       rec.pid = await child.ready
       if (this.closed || this.owned.get(s) !== rec)
@@ -134,8 +139,13 @@ export class Avds {
       return this.status(s)
     } catch (e) {
       if (rec) {
-        if (this.owned.get(s) === rec) this.owned.delete(s)
-        await rec.child.dispose().catch(() => {})
+        try {
+          await releaseOwnedChild(rec.child)
+          if (this.owned.get(s) === rec) this.owned.delete(s)
+        } catch {
+          rec.exit = "Owned emulator stop unconfirmed; retry Stop on this handle"
+          throw Error(rec.exit)
+        }
       }
       throw e
     } finally {
@@ -145,6 +155,7 @@ export class Avds {
   async readiness(s: string) {
     const r = this.owned.get(s)
     if (!r?.pid) throw Error("No owned AVD startup")
+    if (r.exit) return { ready: false, reason: r.exit }
     try {
       // Name alone is not serial identity. And neither proves the child owns the
       // console. The emulator may exec QEMU (same PID), but if it forks, withhold
@@ -181,7 +192,7 @@ export class Avds {
         "sys.boot_completed",
       ])
       return {
-        ready: boot === "1" && this.owned.get(s) === r,
+        ready: boot === "1" && this.owned.get(s) === r && !r.exit,
         device: r.serial,
         name: r.avd,
         reason: boot === "1" ? "Boot readback" : "Android still booting",
@@ -193,7 +204,13 @@ export class Avds {
   async stop(s: string) {
     const r = this.owned.get(s)
     if (!r) return
-    await r.child.dispose()
+    r.exit = "Owned emulator stopping"
+    try {
+      await releaseOwnedChild(r.child)
+    } catch {
+      r.exit = "Owned emulator stop unconfirmed; retry Stop on this handle"
+      throw Error(r.exit)
+    }
     if (this.owned.get(s) === r) this.owned.delete(s)
     r.exit = "Stopped by this session"
   }

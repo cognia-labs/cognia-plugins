@@ -332,10 +332,10 @@ export class MobileRuntime {
     this.cleanupBlocked.add(s)
     return this.cleanup(s, false)
   }
-  saveQaArchive(s: string, runId: string) {
+  saveQaArchive(s: string, runId: string, signal?: AbortSignal) {
     const report = this.qa.reports(s).find((r) => r.runId === runId)
     if (!report) throw Error("Select a completed QA report owned by this chat")
-    return this.artifacts.save(s, report, (index) => this.qa.image(s, runId, index))
+    return this.artifacts.save(s, report, (index) => this.qa.image(s, runId, index), signal)
   }
   dispose() {
     this.closed = true
@@ -735,6 +735,9 @@ export class MobileRuntime {
   }
   async preview(s: string) {
     return this.use(s, async (b) => {
+      const own = this.previews.state(s)
+      if (own && (!own.ready || own.port !== b.port || own.device !== b.id))
+        throw Error(own.error ?? "Owned preview not ready on selected device and port")
       await this.check(b)
       this.alive()
       return this.host.browser.openPane(origin(b), { backend: "embedded", chatSessionId: s })

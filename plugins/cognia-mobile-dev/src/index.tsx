@@ -201,7 +201,7 @@ export function createTools(m: MobileRuntime) {
             )
           }
           case "mobile_qa_archive_save":
-            return m.saveQaArchive(s, String(args.runId))
+            return m.saveQaArchive(s, String(args.runId), c.signal)
           case "mobile_qa_archive_list":
             return m.artifacts.list(s)
           case "mobile_qa_archive_image": {
@@ -209,7 +209,12 @@ export function createTools(m: MobileRuntime) {
             return { content: [{ type: "image", mimeType: shot.mimeType, data: shot.data }] }
           }
           case "mobile_qa_archive_export":
-            return m.artifacts.exportReport(s, String(args.runId), args.includeImages === true)
+            return m.artifacts.exportReport(
+              s,
+              String(args.runId),
+              args.includeImages === true,
+              c.signal
+            )
           case "mobile_qa_archive_forget":
             return { forgotten: await m.artifacts.forget(s, String(args.runId)) }
           case "mobile_js_dependency_advice":
@@ -387,7 +392,7 @@ function SessionPanel({ session: s }: { session: string }) {
     const timer = setInterval(() => {
       const next = runtime?.previews.state(s)
       setPreviewState((prev) =>
-        prev?.ready === next?.ready && prev?.port === next?.port && prev?.device === next?.device
+        prev?.ready === next?.ready && prev?.port === next?.port && prev?.device === next?.device && prev?.error === next?.error
           ? prev
           : next,
       )
@@ -580,6 +585,7 @@ function SessionPanel({ session: s }: { session: string }) {
               title={t("previewSection")}
               extra={previewState?.ready ? <StateBadge state="ready" /> : undefined}
             >
+              {previewState?.error && <Notice error>{previewState.error}</Notice>}
               {bound.platform === "android" && (
                 <Button
                   className="h-auto min-h-8 max-w-full whitespace-normal break-words"

@@ -1,7 +1,7 @@
 import type { PluginContext } from "@cognia/plugin-sdk"
 import { parseQaScenario, type QaReport, type QaImage } from "./qa-scenarios"
 
-type Host = Pick<PluginContext, "fs" | "artifact">
+type Host = Pick<PluginContext, "fs" | "artifact"> & Partial<Pick<PluginContext, "lifecycle">>
 type Envelope = {
   version: 1
   session: string
@@ -103,8 +103,8 @@ function imageOk(
   )
     throw Error("Screenshot data does not match evidence")
   const b = atob(img.data)
-  const png = b.startsWith("\x89PNG\r\n\x1a\n")
-  const jpeg = b.startsWith("\xff\xd8\xff")
+  const png = b.length > 20 && b.startsWith("\x89PNG\r\n\x1a\n") && b.endsWith("IEND\xaeB\x60\x82")
+  const jpeg = b.length > 4 && b.startsWith("\xff\xd8\xff") && b.endsWith("\xff\xd9")
   if (b.length !== img.byteLength || (img.mimeType === "image/png" ? !png : !jpeg))
     throw Error("Screenshot bytes do not match evidence")
 }
@@ -144,7 +144,9 @@ export class QaArtifacts {
     session: string,
     report: QaReport,
     image: (index: number) => QaImage,
+    signal = this.host.lifecycle?.signal,
   ): Promise<{ runId: string; imageCount: number; saved: true }> {
+    signal?.throwIfAborted()
     validate(report)
     const path = this.path(session, report.runId)
     if (this.pending.has(path)) throw Error("QA archive operation pending")
@@ -164,9 +166,14 @@ export class QaArtifacts {
       const envelope: Envelope = { version: 1, session, report: cloned, images }
       const content = JSON.stringify(envelope)
       parse(content, session, report.runId)
+      signal?.throwIfAborted()
       await this.host.fs.mkdir(this.dir(session), true)
+      signal?.throwIfAborted()
       await this.host.fs.writeText(tmp, content)
       if (await this.host.fs.exists(path)) throw Error("QA run is already saved")
+      // Publishing is the commit point. Do not claim cancellation undid a move
+      // already dispatched; finish readback and return its truthful receipt.
+      signal?.throwIfAborted()
       await this.host.fs.move(tmp, path)
       const saved = await this.envelope(session, report.runId)
       if (JSON.stringify(saved) !== content) throw Error("QA archive verification failed")
@@ -218,8 +225,15 @@ export class QaArtifacts {
       this.pending.delete(path)
     }
   }
-  async exportReport(session: string, runId: string, includeImages = false) {
+  async exportReport(
+    session: string,
+    runId: string,
+    includeImages = false,
+    signal = this.host.lifecycle?.signal
+  ) {
+    signal?.throwIfAborted()
     const envelope = await this.envelope(session, runId)
+    signal?.throwIfAborted()
     // Artifact is explicit chat-owned JSON; no raw screenshots in tool response.
     const content = JSON.stringify(
       {
@@ -232,6 +246,9 @@ export class QaArtifacts {
     )
     const artifactId = await this.host.artifact.createArtifact({
       sessionId: session,
+      ...(signal ? { signal } : {}),
+      kind: "qa-report",
+      schemaVersion: 1,
       title: "Mobile QA · " + envelope.report.scenarioName,
       type: "text",
       language: "json",

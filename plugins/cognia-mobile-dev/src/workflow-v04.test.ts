@@ -442,3 +442,15 @@ test.each(["apk", "bundle"] as const)(
     }
   },
 )
+
+test("failed Flutter disposal retains the exact run until explicit stop recovery", async () => {
+  const x = flutterFixture()
+  await x.f.configure("chat", root, "lib/main.dart", "")
+  await x.f.start("chat")
+  x.child.dispose.mockRejectedValueOnce(Error("stop receipt lost"))
+  await expect(x.f.stop("chat")).rejects.toThrow("stop unconfirmed")
+  expect(x.f.status("chat")).toMatchObject({ phase: "failed", ownsProcess: true })
+  await expect(x.f.releaseAsync("chat")).rejects.toThrow("Stop")
+  await x.f.stop("chat")
+  expect(x.f.status("chat")).toMatchObject({ phase: "stopped", ownsProcess: false })
+})

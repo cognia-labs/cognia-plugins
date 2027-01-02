@@ -186,7 +186,7 @@ export function DevPanel({ runtime, session, device }: Base & { device: Binding 
     [advice, setAdvice] = useState<unknown>(null),
     [expoResult, setExpoResult] = useState<unknown>(null),
     [expoMarker, setExpoMarker] = useState("")
-  const active = state?.phase === "starting" || state?.phase === "ready"
+  const active = !!state?.ownsProcess || state?.phase === "starting" || state?.phase === "ready"
   useEffect(() => {
     const id = setInterval(() => {
       setState(dev.status(session))

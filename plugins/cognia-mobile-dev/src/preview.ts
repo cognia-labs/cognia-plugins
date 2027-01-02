@@ -1,3 +1,4 @@
+import { releaseOwnedChild } from "./owned-child"
 import { admitted } from "./admission"
 import type { PluginContext } from "@cognia/plugin-sdk"
 import type { Binding } from "./runtime"
@@ -58,12 +59,12 @@ export async function capture(h: H, d: Binding) {
 export class Previews {
   private services = new Map<
     string,
-    { child: Child; port: number; device: string; ready: boolean }
+    { child: Child; port: number; device: string; ready: boolean; error?: string }
   >()
   constructor(private h: H) {}
   state(s: string) {
     const v = this.services.get(s)
-    return v ? { port: v.port, device: v.device, ready: v.ready } : null
+    return v ? { port: v.port, device: v.device, ready: v.ready, ...(v.error ? { error: v.error } : {}) } : null
   }
   async start(s: string, b: Binding) {
     if (b.platform !== "android")
@@ -77,7 +78,9 @@ export class Previews {
       [b.id, "--host", "127.0.0.1", "--port", String(b.port)],
       { timeout: 600000 },
     )
-    const rec = { child, port: b.port, device: b.id, ready: false }
+    const rec: { child: Child; port: number; device: string; ready: boolean; error?: string } = {
+      child, port: b.port, device: b.id, ready: false,
+    }
     this.services.set(s, rec)
     // Both pipes must keep draining; upstream logs may contain device data and are not copied into the chat.
     const drain = async (stream: ReadableStream<string>) => {
@@ -93,15 +96,22 @@ export class Previews {
     const clear = () => {
       if (this.services.get(s) === rec) this.services.delete(s)
     }
-    void Promise.all([drain(child.stdout), drain(child.stderr), child.exited])
-      .catch(() => {})
-      .finally(() => {
+    const release = async () => {
+      try {
+        await releaseOwnedChild(child)
         clear()
-        void child.dispose().catch(() => {})
-      })
+      } catch {
+        rec.ready = false
+        rec.error = "Owned preview stop unconfirmed; retry Stop on this handle"
+      }
+    }
+    void Promise.all([drain(child.stdout), drain(child.stderr), child.exited])
+      .then(() => { rec.ready = false; rec.error = "Owned preview process exited" })
+      .catch(() => { rec.ready = false; rec.error = "Owned preview stream or exit receipt interrupted" })
+      .then(release)
     try {
       const pid = await child.ready
-      for (let i = 0; i < 25 && this.services.get(s) === rec; i++) {
+      for (let i = 0; i < 25 && this.services.get(s) === rec && !rec.error; i++) {
         // Upstream can auto-increment a busy port. Never claim an unrelated listener's health as success.
         const own = await admitted(
           () =>
@@ -114,14 +124,17 @@ export class Previews {
         if (
           own.success &&
           own.code === 0 &&
-          own.stdout.split(/\r?\n/).includes("n127.0.0.1:" + b.port)
+          own.stdout.split(/\r?\n/).includes("n127.0.0.1:" + b.port) &&
+          own.stdout.split(/\r?\n/).filter((line) => line.startsWith("n")).every(
+            (line) => line === "n127.0.0.1:" + b.port || line === "n[::1]:" + b.port
+          )
         ) {
           try {
             const r = await this.h.network.get<{ status?: string }>(
               "http://127.0.0.1:" + b.port + "/helper/" + b.id + "/health",
               { timeout: 1000 },
             )
-            if (this.services.get(s) === rec && r.ok && r.data?.status === "ok") {
+            if (this.services.get(s) === rec && !rec.error && r.ok && r.data?.status === "ok") {
               rec.ready = true
               return this.state(s)
             }
@@ -135,15 +148,23 @@ export class Previews {
         "Preview not ready on the exact selected port and device; check serve-avd, lsof, and whether the port is busy",
       )
     } catch (e) {
-      clear()
-      await child.dispose().catch(() => {})
+      rec.ready = false
+      rec.error ??= "Owned preview readiness not confirmed"
+      await release()
+      if (this.services.get(s) === rec) throw Error(rec.error)
       throw e
     }
   }
   async stop(s: string) {
     const r = this.services.get(s)
     if (!r) return
-    await r.child.dispose()
+    r.ready = false
+    try {
+      await releaseOwnedChild(r.child)
+    } catch {
+      r.error = "Owned preview stop unconfirmed; retry Stop on this handle"
+      throw Error(r.error)
+    }
     if (this.services.get(s) === r) this.services.delete(s)
   }
   dispose() {

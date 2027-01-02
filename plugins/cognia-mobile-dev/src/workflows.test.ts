@@ -291,3 +291,21 @@ test("never claims a healthy port until own child is listening; stop only owned 
   await p.stop("chat")
   expect(child.dispose).toHaveBeenCalledTimes(1)
 })
+
+test("failed preview startup retains owned handle until Stop has a receipt", async () => {
+  const child = {
+    ready: Promise.reject(Error("start receipt lost")),
+    exited: new Promise<number>(() => {}),
+    stdout: stream(), stderr: stream(),
+    dispose: jest.fn(async () => {}).mockRejectedValueOnce(Error("stop receipt lost")),
+  }
+  const spawn = jest.fn(() => child)
+  const p = new Previews({ shell: { spawn }, network: {} } as never)
+  await expect(p.start("chat", android)).rejects.toThrow("stop unconfirmed")
+  expect(p.state("chat")).toMatchObject({ ready: false, error: expect.stringContaining("unconfirmed") })
+  await expect(p.start("other", android)).rejects.toThrow("already uses")
+  expect(spawn).toHaveBeenCalledTimes(1)
+  await p.stop("chat")
+  expect(child.dispose).toHaveBeenCalledTimes(2)
+  expect(p.state("chat")).toBeNull()
+})

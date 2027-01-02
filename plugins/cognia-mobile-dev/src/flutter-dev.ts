@@ -1,3 +1,4 @@
+import { releaseOwnedChild } from "./owned-child"
 import type { PluginContext } from "@cognia/plugin-sdk"
 import type { Binding } from "./runtime"
 import { parseDocument } from "yaml"
@@ -101,6 +102,7 @@ export class FlutterDevelopment {
       r && {
         runId: r.id,
         phase: r.phase,
+        ownsProcess: !!r.child,
         root: r.project.root,
         device: r.project.device.id,
         entry: r.project.entry,
@@ -125,7 +127,7 @@ export class FlutterDevelopment {
     return { runId: r.id, offset: i, nextOffset: i + logs.length, logs }
   }
   active(s: string) {
-    return ["starting", "running", "preparing"].includes(this.runs.get(s)?.phase ?? "")
+    return !!this.runs.get(s)?.child
   }
   async configure(s: string, root: string, entry: string, flavor: string) {
     const d = this.device(s)
@@ -280,7 +282,7 @@ export class FlutterDevelopment {
         r.phase = "failed"
         r.message =
           "Flutter daemon announced unexpected device, project or mode; owned process stopped"
-        void r.child?.dispose().catch(() => {})
+        void this.releaseChild(r)
         return
       }
       r.appId = p.appId
@@ -348,7 +350,7 @@ export class FlutterDevelopment {
       this.active(s) ||
       this.busy.has(s) ||
       [...this.runs.values()].some(
-        (r) => ["preparing", "starting", "running"].includes(r.phase) && r.project.root === p.root,
+        (r) => !!r.child && r.project.root === p.root,
       )
     )
       throw Error("Confirm a Flutter app package and stop existing work")
@@ -368,7 +370,7 @@ export class FlutterDevelopment {
         this.closed ||
         [...this.runs.values()].some(
           (v) =>
-            ["preparing", "starting", "running"].includes(v.phase) && v.project.root === p.root,
+            !!v.child && v.project.root === p.root,
         )
       )
         throw Error("Flutter package reservation changed")
@@ -434,10 +436,9 @@ export class FlutterDevelopment {
             current.message = String(e)
           }
         })
-        .finally(() => {
-          this.failPending(current, "Flutter process exited before confirming command")
-          current.child = undefined
-          void child.dispose().catch(() => {})
+        .then(async () => {
+          this.failPending(current, "Flutter process receipt ended before confirming command")
+          await this.releaseChild(current)
         })
       r.pid = await child.ready
       return this.status(s)
@@ -445,11 +446,24 @@ export class FlutterDevelopment {
       if (r) {
         r.phase = "failed"
         r.message = String(e)
-        await r.child?.dispose().catch(() => {})
+        await this.releaseChild(r)
       }
       throw e
     } finally {
       this.busy.delete(s)
+    }
+  }
+  private async releaseChild(r: Run) {
+    const child = r.child
+    if (!child) return true
+    try {
+      await releaseOwnedChild(child)
+      if (r.child === child) r.child = undefined
+      return true
+    } catch {
+      r.phase = "failed"
+      r.message = "Owned Flutter process stop unconfirmed; retry Stop on this handle"
+      return false
     }
   }
   private async request(
@@ -526,7 +540,7 @@ export class FlutterDevelopment {
       }
     }
     this.failPending(r, "Flutter process stopping before confirmation")
-    await r.child?.dispose()
+    if (!(await this.releaseChild(r))) throw Error(r.message)
     r.phase = "stopped"
     r.message = confirmed
       ? "Flutter daemon confirmed app.stop"
