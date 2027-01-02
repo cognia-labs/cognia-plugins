@@ -10,9 +10,8 @@
  * - `FormulaSyntaxError`: the text is not a formula (unbalanced parentheses,
  *   a dangling operator). Excel would refuse to accept it.
  * - `FormulaUnsupportedError`: valid Excel this engine does not evaluate —
- *   3D and external-workbook references, structured table references, defined
- *   names, the intersection and union operators. The evaluator keeps such a
- *   cell's cached value rather than overwriting it with a wrong one.
+ *   3D and external-workbook references, structured table references,
+ *   unresolved names, the intersection and union operators.
  *
  * Operator precedence follows Excel, highest first: `:` (inside a reference
  * token), unary minus, `%`, `^`, `* /`, `+ -`, `&`, comparisons. Negation
@@ -88,7 +87,10 @@ const ERROR_LITERAL = /#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|GETTING_DA
 const FUTURE_FUNCTION_PREFIX = /^_(?:XLFN|XLWS)\./
 
 /** Parse one stored formula (without `=`). */
-export function parseFormula(formula: string): FormulaNode {
+export function parseFormula(
+  formula: string,
+  resolveName?: (name: string) => FormulaNode | undefined
+): FormulaNode {
   const tokens = tokenize(formula)
   let position = 0
   const peek = (): Token | undefined => tokens[position]
@@ -210,7 +212,9 @@ export function parseFormula(formula: string): FormulaNode {
     }
     const upper = value.toUpperCase()
     if (upper === "TRUE" || upper === "FALSE") return { kind: "boolean", value: upper === "TRUE" }
-    throw new FormulaUnsupportedError(`defined names are not evaluated: ${value}`, value)
+    const binding = resolveName?.(value)
+    if (binding) return binding
+    throw new FormulaUnsupportedError(`unresolved defined name: ${value}`, value)
   }
   const arrayConstant = (): FormulaNode => {
     const rows: ArrayLiteral[][] = [[]]

@@ -21,12 +21,13 @@
  */
 
 import { decodeCell, encodeCell } from "./a1"
-import type { WorkbookCell, WorkbookOperation, WorkbookSheet } from "./model"
+import type { SheetSelector, WorkbookCell, WorkbookOperation, WorkbookSheet } from "./model"
 import type { PreviewTranslator } from "./preview"
+import { calendarValue, dateCellSerial, serialToCalendar } from "./serial-date"
 
 /** What typing `input` into a cell holding `existing` changes, or null for nothing. */
 export function cellEditOperations(
-  sheet: string,
+  sheet: SheetSelector,
   ref: string,
   input: string,
   existing: WorkbookCell | undefined
@@ -60,12 +61,11 @@ export function parseCellInput(input: string, existing?: WorkbookCell): Workbook
   }
   const upper = text.toUpperCase()
   if (upper === "TRUE" || upper === "FALSE") return { type: "boolean", value: upper === "TRUE" }
-  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  const date = /^(\d{4}-\d\d-\d\d)(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?)?$/.exec(text)
   if (date) {
-    const [year, month, day] = [Number(date[1]), Number(date[2]) - 1, Number(date[3])]
-    const parsed = new Date(year, month, day)
-    if (parsed.getFullYear() === year && parsed.getMonth() === month && parsed.getDate() === day)
-      return { type: "date", value: parsed.toISOString() }
+    const parsed = new Date(text + (text.includes("T") ? "Z" : ""))
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(date[1]))
+      return { type: "date", value: calendarValue(parsed) }
   }
   return { type: "string", value: input }
 }
@@ -76,10 +76,8 @@ export function cellInputText(cell: WorkbookCell | undefined): string {
   if (cell.formula) return `=${cell.formula}`
   if (cell.value === undefined) return ""
   if (cell.type === "date") {
-    const date = new Date(String(cell.value))
-    if (Number.isNaN(date.getTime())) return String(cell.value)
-    const pad = (value: number) => String(value).padStart(2, "0")
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    const date = serialToCalendar(dateCellSerial(String(cell.value)))
+    return Number.isNaN(date.getTime()) ? String(cell.value) : calendarValue(date)
   }
   if (cell.type === "boolean") return cell.value ? "TRUE" : "FALSE"
   // Text that would read back as another type keeps Excel's apostrophe.
@@ -90,8 +88,8 @@ export function cellInputText(cell: WorkbookCell | undefined): string {
 
 export interface CellEditorDeps {
   t: PreviewTranslator
-  /** Commit operations against the current artifact version; rejects on failure. */
-  commit: (operations: WorkbookOperation[]) => Promise<unknown>
+  readonly version: number
+  commit: (version: number, operations: WorkbookOperation[]) => Promise<unknown>
   /** Re-render the preview (the editor's state changed). */
   render: () => void
   isDisposed: () => boolean
@@ -122,19 +120,31 @@ const MOVES: Record<Move, { r: number; c: number }> = {
 export function createCellEditor(deps: CellEditorDeps): CellEditor {
   const { t } = deps
   let active: string | null = null
-  let editing: { ref: string; draft: string } | null = null
+  type Draft = { version: number; sheetId: string; title: string; ref: string; draft: string }
+  let editing: Draft | null = null
+  let conflict: Draft | null = null
   let pending = false
   let error: string | null = null
-  // Refreshed on every decorate: the cells the draft is committed against.
   let sheet: WorkbookSheet | null = null
 
-  const commit = (operations: WorkbookOperation[] | null) => {
-    if (!operations || pending) return
+  const commit = (edit: Draft) => {
+    if (pending || !sheet) return
+    const operations = cellEditOperations(
+      { id: edit.sheetId },
+      edit.ref,
+      edit.draft,
+      sheet.cells[edit.ref]
+    )
+    if (!operations) {
+      deps.render()
+      return
+    }
     pending = true
     error = null
+    conflict = null
     deps.render()
     Promise.resolve()
-      .then(() => deps.commit(operations))
+      .then(() => deps.commit(edit.version, operations))
       .then(
         () => {
           pending = false
@@ -142,9 +152,8 @@ export function createCellEditor(deps: CellEditorDeps): CellEditor {
         (failure: unknown) => {
           pending = false
           const message = failure instanceof Error ? failure.message : String(failure)
-          error = /version conflict/i.test(message)
-            ? t("edit.conflict")
-            : t("edit.failed", { error: message })
+          if (/version conflict/i.test(message)) conflict = edit
+          else error = t("edit.failed", { error: message })
         }
       )
       .finally(() => {
@@ -154,11 +163,10 @@ export function createCellEditor(deps: CellEditorDeps): CellEditor {
 
   const finishEdit = (move: Move | null) => {
     if (!editing || !sheet) return
-    const { ref, draft } = editing
+    const edit = editing
     editing = null
-    if (move) active = neighbour(ref, move) ?? ref
-    commit(cellEditOperations(sheet.title, ref, draft, sheet.cells[ref]))
-    deps.render()
+    if (move) active = neighbour(edit.ref, move) ?? edit.ref
+    commit(edit)
   }
 
   // Resolved against the latest decorate's table and bounds, so a move skips
@@ -187,10 +195,18 @@ export function createCellEditor(deps: CellEditorDeps): CellEditor {
     cellElement(ref)?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
   }
 
+  const begin = (sheet: WorkbookSheet, ref: string, draft: string): Draft => ({
+    version: deps.version,
+    sheetId: sheet.id,
+    title: sheet.title,
+    ref,
+    draft,
+  })
+
   const startEdit = (ref: string, draft?: string) => {
     if (pending || !sheet) return
     active = ref
-    editing = { ref, draft: draft ?? cellInputText(sheet.cells[ref]) }
+    editing = begin(sheet, ref, draft ?? cellInputText(sheet.cells[ref]))
     deps.render()
   }
 
@@ -201,11 +217,22 @@ export function createCellEditor(deps: CellEditorDeps): CellEditor {
     },
 
     renderStatus: () => {
-      if (!pending && !error) return null
+      if (!pending && !error && !conflict) return null
       const line = document.createElement("p")
       line.className = "copv-edit-status"
-      line.setAttribute("role", error ? "alert" : "status")
-      line.textContent = error ?? t("edit.saving")
+      line.setAttribute("role", error || conflict ? "alert" : "status")
+      line.textContent = conflict ? t("edit.conflict") : (error ?? t("edit.saving"))
+      if (conflict && conflict.draft) {
+        const draft = document.createElement("input")
+        draft.readOnly = true
+        draft.value = conflict.draft
+        draft.setAttribute(
+          "aria-label",
+          t("edit.draft", { cell: `${conflict.title}!${conflict.ref}` })
+        )
+        draft.addEventListener("focus", () => draft.select())
+        line.appendChild(draft)
+      }
       return line
     },
 
@@ -214,7 +241,15 @@ export function createCellEditor(deps: CellEditorDeps): CellEditor {
       currentTable = table
       bounds = rendered
       if (active && !cellElement(active)) active = null
-      if (editing && !cellElement(editing.ref)) editing = null
+      if (
+        editing &&
+        (editing.version !== deps.version ||
+          editing.sheetId !== nextSheet.id ||
+          !cellElement(editing.ref))
+      ) {
+        conflict = editing
+        editing = null
+      }
       active ??= table.querySelector<HTMLTableCellElement>("td[data-ref]")?.dataset.ref ?? null
 
       table.setAttribute("role", "grid")
@@ -298,7 +333,7 @@ export function createCellEditor(deps: CellEditorDeps): CellEditor {
           startEdit(active)
         } else if ((event.key === "Delete" || event.key === "Backspace") && sheet) {
           event.preventDefault()
-          commit(cellEditOperations(sheet.title, active, "", sheet.cells[active]))
+          commit(begin(sheet, active, ""))
         } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
           event.preventDefault()
           startEdit(active, event.key)

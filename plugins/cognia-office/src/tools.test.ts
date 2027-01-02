@@ -88,6 +88,7 @@ it("executes every namespaced Office tool through the runtime", async () => {
     artifactId: "a1",
     expectedVersion: 1,
     operations,
+    agentAuthored: true,
     changeDescription: "edit",
     signal: execution.signal,
   })
@@ -135,10 +136,12 @@ it("executes every namespaced Office tool through the runtime", async () => {
   })
 
   await tools[9].execute({ artifactId: "a1" }, execution)
-  expect(mockRuntime.listVersions).toHaveBeenCalledWith("a1")
+  expect(mockRuntime.listVersions).toHaveBeenCalledWith("a1", execution.signal)
 
   await tools[10].execute({ artifactId: "a1", versionId: "v1", expectedVersion: 2 }, execution)
   expect(mockRuntime.restoreVersion).toHaveBeenCalledWith({
+    agentAuthored: true,
+    signal: execution.signal,
     artifactId: "a1",
     versionId: "v1",
     expectedVersion: 2,
@@ -213,4 +216,18 @@ it("declares JSON schemas for the structural row and column operations", () => {
     properties: Record<string, unknown>
   }
   expect(syncSchema.properties.folderToken).toMatchObject({ type: "string", minLength: 1 })
+})
+
+it("exposes the same explicit sheet id selector for reading and editing", () => {
+  const tools = createOfficeTools(context())
+  const reads = tools[8].definition.parametersSchema as { properties: { sheet: object } }
+  const edits = tools[3].definition.parametersSchema as {
+    properties: { operations: { items: { oneOf: { properties: { sheet?: object } }[] } } }
+  }
+  expect(reads.properties.sheet).toMatchObject({
+    anyOf: [{ type: "string" }, { type: "object", required: ["id"], additionalProperties: false }],
+  })
+  for (const op of edits.properties.operations.items.oneOf) {
+    if (op.properties.sheet) expect(op.properties.sheet).toEqual(reads.properties.sheet)
+  }
 })

@@ -1,4 +1,5 @@
 import type * as ExcelJS from "exceljs"
+import { calendarValue, dateCellSerial } from "./serial-date"
 import type JSZipType from "jszip"
 import type { CellObject, WorkBook, WorkSheet } from "xlsx"
 import { decodeCell, encodeColumn, encodeRange } from "./a1"
@@ -8,9 +9,11 @@ import type {
   WorkbookCell,
   WorkbookCellStyle,
   WorkbookDocument,
+  WorkbookDefinedName,
   WorkbookSheet,
 } from "./model"
 import {
+  excelErrorLiteral,
   UNSUPPORTED_FEATURES,
   WORKBOOK_BORDER_EDGES,
   WORKBOOK_BORDER_STYLES,
@@ -57,10 +60,10 @@ export async function importWorkbookXlsx(
     cellStyles: true,
     bookVBA: true,
   })
-  const unsupportedFeatures = await detectUnsupportedFeatures(bytes, binary)
   const sheets = binary.SheetNames.map((sheetName, index) =>
-    importSheet(binary.Sheets[sheetName], sheetName, index)
+    importSheet(binary.Sheets[sheetName], sheetName, index, binary.Workbook?.Sheets?.[index].Hidden)
   )
+  const { unsupportedFeatures, definedNames } = await inspectWorkbookPackage(bytes, binary, sheets)
   for (const warning of await enrichSheetsFromExcelJs(bytes, sheets)) {
     if (!unsupportedFeatures.includes(warning)) unsupportedFeatures.push(warning)
   }
@@ -68,6 +71,7 @@ export async function importWorkbookXlsx(
     schemaVersion: WORKBOOK_SCHEMA_VERSION,
     title: title.trim() || sourceFilename?.replace(/\.xlsx?$/i, "") || fallbackTitle,
     sheets,
+    ...(definedNames.length ? { definedNames } : {}),
     unsupportedFeatures,
     recalculateOnOpen: true,
     ...(sourceFilename ? { sourceFilename } : {}),
@@ -364,7 +368,82 @@ export async function exportWorkbookXlsx(document: WorkbookDocument): Promise<Ui
   workbook.calcProperties.fullCalcOnLoad = true
   for (const sheet of document.sheets) writeSheet(workbook, sheet)
   const output = await workbook.xlsx.writeBuffer()
-  return new Uint8Array(output)
+  if (!document.definedNames?.length) return new Uint8Array(output)
+  // ExcelJS expands ranges into a cell matrix and drops worksheet scope. Write
+  // the formulas directly to its newly generated workbook part instead.
+  const JSZip = await loadJsZip()
+  const zip = await JSZip.loadAsync(output)
+  const xml = await zip.file("xl/workbook.xml")!.async("string")
+  const names = document.definedNames.map((entry) => {
+    const attrs = [`name="${xmlText(entry.name)}"`]
+    if (entry.scopeSheetId !== undefined) {
+      const index = document.sheets.findIndex((sheet) => sheet.id === entry.scopeSheetId)
+      if (index < 0) throw new Error(`Unknown sheet for defined name ${entry.name}`)
+      attrs.push(`localSheetId="${index}"`)
+    }
+    if (entry.hidden) attrs.push('hidden="1"')
+    if (entry.comment) attrs.push(`comment="${xmlText(entry.comment)}"`)
+    return `<definedName ${attrs.join(" ")}>${xmlText(entry.reference)}</definedName>`
+  })
+  zip.file(
+    "xl/workbook.xml",
+    xml.replace("</sheets>", () => `</sheets><definedNames>${names.join("")}</definedNames>`)
+  )
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" })
+}
+
+function xmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+}
+
+async function parseDefinitions(xml: string, sheets: WorkbookSheet[], warnings: string[]) {
+  const { SaxesParser } = await import("saxes")
+  const parser = new SaxesParser({ xmlns: true })
+  const names: WorkbookDefinedName[] = []
+  let current: WorkbookDefinedName | undefined
+  parser.on("opentag", (tag) => {
+    if (
+      tag.local !== "definedName" ||
+      ![
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "http://purl.oclc.org/ooxml/spreadsheetml/main",
+      ].includes(tag.uri)
+    )
+      return
+    const attrs = tag.attributes
+    const index = attrs.localSheetId?.value
+    const scope = index !== undefined ? sheets[Number(index)] : undefined
+    if (
+      (index !== undefined && !scope) ||
+      Object.keys(attrs).some((key) => !["name", "localSheetId", "comment", "hidden"].includes(key))
+    ) {
+      if (!warnings.includes(UNSUPPORTED_FEATURES.definedNames))
+        warnings.push(UNSUPPORTED_FEATURES.definedNames)
+      return
+    }
+    current = {
+      name: attrs.name.value,
+      reference: "",
+      ...(scope ? { scopeSheetId: scope.id } : {}),
+      ...(["1", "true"].includes(attrs.hidden?.value) ? { hidden: true } : {}),
+      ...(attrs.comment?.value ? { comment: attrs.comment.value } : {}),
+    }
+    names.push(current)
+  })
+  const collect = (text: string) => {
+    if (current) current.reference += text
+  }
+  parser.on("text", collect)
+  parser.on("cdata", collect)
+  parser.on("closetag", (tag) => {
+    if (tag.local === "definedName") current = undefined
+  })
+  parser.write(xml).close()
+  return names
 }
 
 /**
@@ -372,21 +451,89 @@ export async function exportWorkbookXlsx(document: WorkbookDocument): Promise<Ui
  * content-type map, the workbook part, and at least one worksheet. The export
  * checks this before saving so a writer bug never lands on the user's disk.
  */
-export async function validateXlsxPackage(bytes: Uint8Array): Promise<boolean> {
+export async function validateXlsxPackage(
+  bytes: Uint8Array,
+  expected?: WorkbookDocument
+): Promise<boolean> {
   try {
     const JSZip = await loadJsZip()
     const zip = await JSZip.loadAsync(bytes)
-    return Boolean(
-      zip.file("[Content_Types].xml") &&
-      zip.file("xl/workbook.xml") &&
-      Object.keys(zip.files).some((path) => /^xl\/worksheets\/[^/]+\.xml$/.test(path))
+    const part = zip.file("xl/workbook.xml")
+    if (
+      !zip.file("[Content_Types].xml") ||
+      !part ||
+      !Object.keys(zip.files).some((path) => /^xl\/worksheets\/[^/]+\.xml$/.test(path))
+    )
+      return false
+    if (!expected) return true
+    const XLSX = await loadSheetJs()
+    const reopened = XLSX.read(bytes, { type: "array", cellDates: false, cellFormula: true })
+    const names = await parseDefinitions(await part.async("string"), expected.sheets, [])
+    const sourceNames = expected.definedNames ?? []
+    if (
+      names.length !== sourceNames.length ||
+      names.some((name, i) => {
+        const source = sourceNames[i]
+        return (
+          name.name !== source.name ||
+          name.reference !== source.reference ||
+          name.scopeSheetId !== source.scopeSheetId ||
+          Boolean(name.hidden) !== Boolean(source.hidden) ||
+          name.comment !== source.comment
+        )
+      })
+    )
+      return false
+    return (
+      reopened.SheetNames.length === expected.sheets.length &&
+      expected.sheets.every((sheet, index) => {
+        const hidden = sheet.visibility === "veryHidden" ? 2 : sheet.visibility === "hidden" ? 1 : 0
+        if (
+          reopened.SheetNames[index] !== sheet.title ||
+          (reopened.Workbook?.Sheets?.[index].Hidden ?? 0) !== hidden
+        )
+          return false
+        const cells = reopened.Sheets[sheet.title]
+        if (!cells) return false
+        for (const ref of Object.keys(sheet.cells)) {
+          const cell = sheet.cells[ref]
+          if (cell.formula) {
+            if (cells[ref]?.f !== cell.formula) return false
+            if (
+              cell.value !== undefined &&
+              (cell.type === "number" || cell.type === "boolean" || cell.type === "string") &&
+              cells[ref].v !== cell.value
+            )
+              return false
+          }
+          if (
+            cell.type === "error" &&
+            cell.value !== undefined &&
+            (cells[ref]?.t !== "e" ||
+              excelErrorLiteral(cells[ref].v, cells[ref].w) !== excelErrorLiteral(cell.value))
+          )
+            return false
+          if (
+            cell.type === "date" &&
+            cell.value !== undefined &&
+            cells[ref]?.v !== dateCellSerial(String(cell.value))
+          )
+            return false
+        }
+        return true
+      })
     )
   } catch {
     return false
   }
 }
 
-function importSheet(sheet: WorkSheet, title: string, index: number): WorkbookSheet {
+function importSheet(
+  sheet: WorkSheet,
+  title: string,
+  index: number,
+  hidden?: 0 | 1 | 2
+): WorkbookSheet {
   const cells: Record<string, WorkbookCell> = {}
   for (const ref of Object.keys(sheet)) {
     if (ref.startsWith("!")) continue
@@ -394,7 +541,11 @@ function importSheet(sheet: WorkSheet, title: string, index: number): WorkbookSh
     if (!cell) continue
     cells[ref] = {
       type: importCellType(cell.t, cell.v),
-      ...(cell.v !== undefined ? { value: importCellValue(cell.v) } : {}),
+      ...(cell.t === "e"
+        ? { value: excelErrorLiteral(cell.v, cell.w) }
+        : cell.v !== undefined
+          ? { value: importCellValue(cell.v) }
+          : {}),
       ...(cell.f ? { formula: cell.f } : {}),
       ...(importStyle(cell) ? { style: importStyle(cell) } : {}),
     }
@@ -405,6 +556,7 @@ function importSheet(sheet: WorkSheet, title: string, index: number): WorkbookSh
   return {
     id: `sheet-${index + 1}`,
     title,
+    ...(hidden ? { visibility: hidden === 2 ? ("veryHidden" as const) : ("hidden" as const) } : {}),
     cells,
     merges: (sheet["!merges"] ?? []).map((range) => encodeRange(range)),
     ...(sheet["!autofilter"]?.ref ? { filter: sheet["!autofilter"].ref } : {}),
@@ -436,6 +588,7 @@ function importSheet(sheet: WorkSheet, title: string, index: number): WorkbookSh
 
 function writeSheet(workbook: ExcelJS.Workbook, sheet: WorkbookSheet): void {
   const worksheet = workbook.addWorksheet(sheet.title, {
+    state: sheet.visibility ?? "visible",
     views: sheet.freeze
       ? [{ state: "frozen", xSplit: sheet.freeze.columns ?? 0, ySplit: sheet.freeze.rows ?? 0 }]
       : undefined,
@@ -471,20 +624,13 @@ function writeSheet(workbook: ExcelJS.Workbook, sheet: WorkbookSheet): void {
 
 function toExcelValue(
   cell: WorkbookCell
-): null | string | number | boolean | Date | ExcelJS.CellErrorValue {
+): null | string | number | boolean | ExcelJS.CellErrorValue {
   if (cell.type === "blank" || cell.value === undefined) return null
   if (cell.type === "date") {
-    const date = new Date(String(cell.value))
-    return Number.isNaN(date.getTime()) ? String(cell.value) : date
+    const serial = dateCellSerial(String(cell.value))
+    return Number.isNaN(serial) ? String(cell.value) : serial
   }
-  if (cell.type === "error") {
-    const literal = String(cell.value)
-    // ExcelJS only accepts the fixed set of OOXML error literals — anything
-    // else would serialize a corrupt cell, so normalize to #VALUE!.
-    return {
-      error: (EXCEL_ERROR_VALUES.has(literal) ? literal : "#VALUE!") as ExcelJS.ErrorValue,
-    }
-  }
+  if (cell.type === "error") return { error: excelErrorLiteral(cell.value) as ExcelJS.ErrorValue }
   return cell.value
 }
 
@@ -537,7 +683,7 @@ function importCellType(type: string | undefined, value: unknown): WorkbookCell[
 }
 
 function importCellValue(value: unknown): string | number | boolean {
-  if (value instanceof Date) return value.toISOString()
+  if (value instanceof Date) return calendarValue(value)
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
     return value
   return String(value)
@@ -568,27 +714,21 @@ function importStyle(cell: CellObject): WorkbookCellStyle | undefined {
   return Object.keys(style).length ? style : undefined
 }
 
-const EXCEL_ERROR_VALUES = new Set([
-  "#NULL!",
-  "#DIV/0!",
-  "#VALUE!",
-  "#REF!",
-  "#NAME?",
-  "#NUM!",
-  "#N/A",
-  "#GETTING_DATA",
-  "#SPILL!",
-  "#CALC!",
-])
-
 const DEFAULT_DATE_FORMAT = "yyyy-mm-dd"
 
-async function detectUnsupportedFeatures(bytes: Uint8Array, workbook: WorkBook): Promise<string[]> {
+async function inspectWorkbookPackage(
+  bytes: Uint8Array,
+  workbook: WorkBook,
+  sheets: WorkbookSheet[]
+) {
+  let definedNames: WorkbookDefinedName[] = []
   const warnings: string[] = []
   if (workbook.vbaraw) warnings.push(UNSUPPORTED_FEATURES.macros)
   try {
     const JSZip = await loadJsZip()
     const zip = await JSZip.loadAsync(bytes)
+    const part = zip.file("xl/workbook.xml")
+    if (part) definedNames = await parseDefinitions(await part.async("string"), sheets, warnings)
     const paths = Object.keys(zip.files)
     const has = (prefix: string) => paths.some((path) => path.startsWith(prefix))
     if (has("xl/pivotTables/") || has("xl/pivotCache/") || has("xl/model/"))
@@ -611,7 +751,7 @@ async function detectUnsupportedFeatures(bytes: Uint8Array, workbook: WorkBook):
   } catch {
     warnings.push(UNSUPPORTED_FEATURES.uninspectable)
   }
-  return warnings
+  return { unsupportedFeatures: warnings, definedNames }
 }
 
 /** Scan worksheet XML for cell-level features the model cannot round-trip. */

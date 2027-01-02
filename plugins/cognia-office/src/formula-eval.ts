@@ -17,11 +17,8 @@
  * Operators, references, `IF`/`IFERROR`/`IFNA` (lazy) and `ROW`/`COLUMN`/
  * `ROWS`/`COLUMNS` (they need the reference, not its values) are native. Every
  * other function comes from `@formulajs/formulajs` (MIT), loaded on first
- * recalculation. What neither can evaluate — defined names, 3D, structured and
- * external references, unknown functions, results that would spill — keeps
- * the cell's cached value when it has one and becomes an error only when it
- * has none (`#NAME?` for names, `#VALUE!` otherwise), and is listed in the
- * report so the agent knows the number is not engine-verified.
+ * recalculation. Unresolved names and unsupported formulas become errors
+ * so dependent cells cannot reuse a cached result from an earlier revision.
  *
  * Recalculation is all-or-nothing under hard budgets (formula count,
  * dependency edges, cell reads, wall time): a workbook too large to
@@ -38,7 +35,7 @@ import {
   type FormulaErrorCode,
   type FormulaNode,
 } from "./formula-parser"
-import type { RefBody } from "./formula-refs"
+import { readReferenceAt, type RefBody } from "./formula-refs"
 import {
   usedRangeAddress,
   WORKBOOK_MAX_COLUMN,
@@ -46,7 +43,7 @@ import {
   type WorkbookCell,
   type WorkbookDocument,
 } from "./model"
-import { dateToSerial, serialToDate } from "./serial-date"
+import { calendarValue, dateCellSerial, dateToSerial, serialToCalendar } from "./serial-date"
 
 /** Most formula cells one recalculation evaluates. */
 export const MAX_RECALC_FORMULA_CELLS = 50_000
@@ -56,12 +53,8 @@ export const MAX_RECALC_DEPENDENCIES = 2_000_000
 export const MAX_RECALC_CELL_READS = 2_000_000
 /** Wall-clock ceiling; the tool call and the preview edit both wait on it. */
 export const RECALC_TIME_BUDGET_MS = 3_000
-/**
- * A range larger than this is clipped to the sheet's used range before its
- * values are read, so `A:A` reads the populated rows, not a million blanks.
- * Smaller ranges are read exactly (blanks included, for `COUNTBLANK`).
- */
 const MAX_UNCLIPPED_RANGE_CELLS = 100_000
+const IGNORE_EMPTY_TAIL = new Set(["SUM", "AVERAGE", "MAX", "MIN", "COUNT", "COUNTA", "PRODUCT"])
 /** Report lists are capped; the counts stay exact. */
 const MAX_REPORTED_CELLS = 20
 
@@ -104,7 +97,7 @@ export interface RecalculationReport {
   /** The first formula cells whose computed value is an error. */
   errorCells: Array<{ sheet: string; cell: string; error: FormulaErrorCode }>
   issueCount: number
-  /** The first cells the engine could not evaluate (cached values kept where present). */
+  /** The first cells the engine could not evaluate. */
   issues: RecalculationIssue[]
 }
 
@@ -252,8 +245,6 @@ interface FormulaResult {
   value: Scalar
   /** The root call returned a Date (`DATE`, `TODAY`, …): store the cell as a date. */
   date: boolean
-  /** Engine could not evaluate: keep the stored value, or fall back to `fallback`. */
-  unevaluated?: { fallback: FormulaErrorCode }
 }
 
 const ERROR_CODES = new Set<string>(FORMULA_ERROR_CODES)
@@ -400,10 +391,40 @@ interface CollectedFormula {
   failure?: FormulaSyntaxError | FormulaUnsupportedError
 }
 
+function definedReference(reference: string): FormulaNode | undefined {
+  if (reference === "#REF!") return { kind: "error", code: "#REF!" }
+  const ref = readReferenceAt(reference, 0)
+  if (!ref || ref.end !== reference.length || (ref.prefix && ref.prefix.names.length !== 1))
+    return undefined
+  const { body } = ref
+  if (
+    body.type === "area"
+      ? !body.start.absC || !body.start.absR || !body.end.absC || !body.end.absR
+      : !body.start.abs || !body.end.abs
+  )
+    return undefined
+  return { kind: "ref", sheet: ref.prefix?.names[0], body }
+}
+
 function collectFormulas(workbook: WorkbookDocument): CollectedFormula[] {
   const out: CollectedFormula[] = []
-  const parsed = new Map<string, FormulaNode | FormulaSyntaxError | FormulaUnsupportedError>()
+  const names = new Map<string | undefined, Map<string, FormulaNode | undefined>>()
+  for (const entry of workbook.definedNames ?? []) {
+    let scope = names.get(entry.scopeSheetId)
+    if (!scope) {
+      scope = new Map()
+      names.set(entry.scopeSheetId, scope)
+    }
+    scope.set(entry.name.toUpperCase(), definedReference(entry.reference.trim()))
+  }
+  const workbookNames = names.get(undefined)
   workbook.sheets.forEach((sheet, sheetIndex) => {
+    const local = names.get(sheet.id)
+    const resolveName = (name: string) => {
+      const key = name.toUpperCase()
+      return local?.has(key) ? local.get(key) : workbookNames?.get(key)
+    }
+    const parsed = new Map<string, FormulaNode | FormulaSyntaxError | FormulaUnsupportedError>()
     for (const [ref, cell] of Object.entries(sheet.cells)) {
       if (!cell.formula) continue
       let address
@@ -412,12 +433,10 @@ function collectFormulas(workbook: WorkbookDocument): CollectedFormula[] {
       } catch {
         continue
       }
-      // Identical formula text parses identically wherever it sits: unprefixed
-      // references resolve against the host sheet at evaluation, not here.
       let tree = parsed.get(cell.formula)
       if (!tree) {
         try {
-          tree = parseFormula(cell.formula)
+          tree = parseFormula(cell.formula, resolveName)
         } catch (error) {
           if (!(error instanceof FormulaSyntaxError || error instanceof FormulaUnsupportedError))
             throw error
@@ -610,7 +629,7 @@ function evaluateFormula(
     )
     const fallback =
       failure instanceof FormulaUnsupportedError && !failure.unknownName ? "#VALUE!" : "#NAME?"
-    return { value: storedScalar(formula.cell), date: false, unevaluated: { fallback } }
+    return { value: new CellError(fallback), date: false }
   }
   if (!formula.ast) return unevaluated(formula.failure as FormulaSyntaxError)
   const scope: Scope = {
@@ -679,7 +698,8 @@ function resolveSheet(machine: Machine, node: Extract<FormulaNode, { kind: "ref"
 function readReference(
   machine: Machine,
   node: Extract<FormulaNode, { kind: "ref" }>,
-  scope: Scope
+  scope: Scope,
+  caller?: string
 ): Value {
   const sheet = resolveSheet(machine, node, scope)
   if (sheet === undefined) return new CellError("#REF!")
@@ -688,6 +708,8 @@ function readReference(
     return readCell(machine, sheet, area.s.r, area.s.c)
   const size = (area.e.r - area.s.r + 1) * (area.e.c - area.s.c + 1)
   if (size > MAX_UNCLIPPED_RANGE_CELLS) {
+    if (!caller || !IGNORE_EMPTY_TAIL.has(caller))
+      throw new FormulaUnsupportedError("range too large to evaluate without losing empty cells")
     const used = machine.usedRange(sheet)
     area.e.r = Math.max(area.s.r, Math.min(area.e.r, used?.e.r ?? area.s.r))
     area.e.c = Math.max(area.s.c, Math.min(area.e.c, used?.e.c ?? area.s.c))
@@ -701,15 +723,44 @@ function readReference(
   return rows
 }
 
+function countBlank(
+  machine: Machine,
+  node: Extract<FormulaNode, { kind: "ref" }>,
+  scope: Scope
+): Scalar {
+  const sheet = resolveSheet(machine, node, scope)
+  if (sheet === undefined) return new CellError("#REF!")
+  const area = refArea(node.body)
+  const size = (area.e.r - area.s.r + 1) * (area.e.c - area.s.c + 1)
+  let blanks = size
+  if (size <= MAX_UNCLIPPED_RANGE_CELLS) {
+    for (let r = area.s.r; r <= area.e.r; r += 1) {
+      for (let c = area.s.c; c <= area.e.c; c += 1) {
+        const value = readCell(machine, sheet, r, c)
+        if (value !== null && value !== "") blanks -= 1
+      }
+    }
+    return blanks
+  }
+  const cells = machine.workbook.sheets[sheet].cells
+  for (const ref of Object.keys(cells)) {
+    const { r, c } = decodeCell(ref)
+    if (r < area.s.r || r > area.e.r || c < area.s.c || c > area.e.c) {
+      if (--machine.budget.reads < 0) throw new ReadBudgetExceeded()
+      continue
+    }
+    const value = readCell(machine, sheet, r, c)
+    if (value !== null && value !== "") blanks -= 1
+  }
+  return blanks
+}
+
 function readCell(machine: Machine, sheet: number, row: number, column: number): Scalar {
   if (--machine.budget.reads < 0) throw new ReadBudgetExceeded()
   const ref = encodeCell({ r: row, c: column })
   const id = machine.formulaAt(sheet, ref)
   const computed = id === undefined ? undefined : machine.results.get(id)
-  if (computed) {
-    if (!computed.unevaluated) return computed.value
-    return computed.value === null ? new CellError(computed.unevaluated.fallback) : computed.value
-  }
+  if (computed) return computed.value
   return storedScalar(machine.workbook.sheets[sheet].cells[ref])
 }
 
@@ -721,8 +772,8 @@ function storedScalar(cell: WorkbookCell | undefined): Scalar {
     return new CellError(ERROR_CODES.has(code) ? (code as FormulaErrorCode) : "#VALUE!")
   }
   if (cell.type === "date") {
-    const date = new Date(String(cell.value))
-    return Number.isNaN(date.getTime()) ? String(cell.value) : dateToSerial(date)
+    const serial = dateCellSerial(String(cell.value))
+    return Number.isNaN(serial) ? String(cell.value) : serial
   }
   return cell.value
 }
@@ -733,9 +784,15 @@ function evaluateCall(
   scope: Scope
 ): Value {
   if (NATIVE_FUNCTIONS.has(node.name)) return evaluateNative(machine, node, scope)
+  if (node.name === "COUNTBLANK" && node.args.length === 1 && node.args[0]?.kind === "ref")
+    return countBlank(machine, node.args[0], scope)
   const fn = resolveFunction(machine.functions, node.name)
   if (!fn) throw new FormulaUnsupportedError(`function ${node.name} is not evaluated`, node.name)
-  const args = node.args.map((arg) => (arg ? toLibrary(evaluate(machine, arg, scope)) : null))
+  const args = node.args.map((arg) => {
+    if (!arg) return null
+    if (arg.kind === "ref") return toLibrary(readReference(machine, arg, scope, node.name))
+    return toLibrary(evaluate(machine, arg, scope))
+  })
   let raw: unknown
   try {
     raw = fn(...args)
@@ -875,19 +932,15 @@ class ArityError extends Error {}
 
 function writeResult(cell: WorkbookCell, result: FormulaResult): WorkbookCell {
   const base = { formula: cell.formula, ...(cell.style ? { style: cell.style } : {}) }
-  if (result.unevaluated) {
-    // Keep the cached value (from the source file, or the author) untouched.
-    if (cell.value !== undefined) return cell
-    return { ...base, type: "error", value: result.unevaluated.fallback }
-  }
   const value = result.value
   if (value instanceof CellError) return { ...base, type: "error", value: value.code }
   // A formula over a blank reads as 0 in Excel.
   if (value === null) return { ...base, type: "number", value: 0 }
   if (typeof value === "number") {
     if (result.date || cell.type === "date") {
-      const date = serialToDate(value)
-      if (!Number.isNaN(date.getTime())) return { ...base, type: "date", value: date.toISOString() }
+      const date = serialToCalendar(value)
+      if (!Number.isNaN(date.getTime()) && Math.floor(value) !== 60)
+        return { ...base, type: "date", value: calendarValue(date) }
     }
     return { ...base, type: "number", value: roundToExcelPrecision(value) }
   }

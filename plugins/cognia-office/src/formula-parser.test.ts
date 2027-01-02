@@ -91,3 +91,10 @@ describe("parseFormula", () => {
     }
   })
 })
+
+it("binds bare names through the caller's sheet scope without touching literals or functions", () => {
+  const resolve = jest.fn(() => parseFormula("Sales!$A$1"))
+  expect(show(parseFormula('SUM(Rate, "Rate")', resolve))).toBe('SUM(Sales!r0c0, "Rate")')
+  expect(resolve).toHaveBeenCalledTimes(1)
+  expect(resolve).toHaveBeenCalledWith("Rate")
+})

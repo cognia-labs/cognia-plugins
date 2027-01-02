@@ -1,6 +1,8 @@
 import ExcelJS from "exceljs"
 import JSZip from "jszip"
+import { cellInputText, parseCellInput } from "./cell-editor"
 import * as XLSX from "xlsx"
+import { loadFormulaFunctions, recalculateWorkbook } from "./formula-eval"
 import { applyWorkbookOperations, createWorkbook, UNSUPPORTED_FEATURES } from "./model"
 import {
   exportWorkbookXlsx,
@@ -535,4 +537,198 @@ it("round-trips CSV identifiers, dates, formulas and explicit text columns witho
     D2: { value: 12.5 },
     E2: { value: "123" },
   })
+})
+
+it("persists calendar dates and clock times as Excel serials, including formula caches", async () => {
+  const workbook = createWorkbook("Calendar")
+  workbook.sheets[0].cells = {
+    A1: parseCellInput("2026-12-27"),
+    A2: { type: "date", value: "2026-12-27T18:00:00.000" },
+    A3: { type: "date", value: "2026-12-27", formula: "A1" },
+    A4: { type: "date", value: new Date(2026, 11, 27, 6).toISOString() },
+  }
+  const bytes = await exportWorkbookXlsx(workbook)
+  const { Sheet1: sheet } = XLSX.read(bytes, { cellDates: false }).Sheets
+  expect([sheet.A1.v, sheet.A2.v, sheet.A3.v, sheet.A4.v]).toEqual([
+    46383, 46383.75, 46383, 46383.25,
+  ])
+  const reopened = (await importWorkbookXlsx(bytes, "Calendar")).sheets[0].cells
+  expect(cellInputText(reopened.A1)).toBe("2026-12-27")
+  expect(reopened.A2.value).toBe("2026-12-27T18:00:00.000")
+  expect(reopened.A3).toMatchObject({ type: "date", value: "2026-12-27", formula: "A1" })
+})
+
+it("keeps the displayed calendar day when converting an Excel 1904 workbook to 1900", async () => {
+  const source = new ExcelJS.Workbook()
+  source.properties.date1904 = true
+  const cell = source.addWorksheet("Data").getCell("B2")
+  cell.value = 44921.5
+  cell.numFmt = "yyyy-mm-dd hh:mm"
+  const imported = await importWorkbookXlsx(
+    new Uint8Array(await source.xlsx.writeBuffer()),
+    "Calendar"
+  )
+  expect(imported.sheets[0].cells.B2.value).toBe("2026-12-27T12:00:00.000")
+  expect(XLSX.read(await exportWorkbookXlsx(imported)).Sheets.Data.B2.v).toBe(46383.5)
+})
+
+it("preserves hidden and very hidden sheet states through reorder and checks the exported state", async () => {
+  const source = new ExcelJS.Workbook()
+  source.addWorksheet("Draft", { state: "veryHidden" }).getCell("A1").value = "draft sample"
+  source.addWorksheet("Report").getCell("A1").value = "public"
+  source.addWorksheet("Archive", { state: "hidden" })
+  const workbook = await importWorkbookXlsx(
+    new Uint8Array(await source.xlsx.writeBuffer()),
+    "Budget"
+  )
+  const edited = applyWorkbookOperations(workbook, [
+    { op: "reorderSheet", sheet: "Archive", index: 0 },
+  ])
+  const bytes = await exportWorkbookXlsx(edited)
+  const reopened = new ExcelJS.Workbook()
+  await reopened.xlsx.load(bytes.buffer as ArrayBuffer)
+  expect(reopened.worksheets.map(({ name, state }) => [name, state])).toEqual([
+    ["Archive", "hidden"],
+    ["Draft", "veryHidden"],
+    ["Report", "visible"],
+  ])
+  expect(reopened.getWorksheet("Draft")!.getCell("A1").value).toBe("draft sample")
+  expect(await validateXlsxPackage(bytes, edited)).toBe(true)
+  delete edited.sheets[0].visibility
+  expect(await validateXlsxPackage(bytes, edited)).toBe(false)
+})
+
+it("round-trips workbook and local names by sheet identity and rewrites their references", async () => {
+  const source = new ExcelJS.Workbook()
+  const data = source.addWorksheet("Revenue")
+  data.getCell("A1").value = 20
+  data.getCell("A1").name = "Rate"
+  data.getCell("B1").value = { formula: "Rate*2", result: 40 }
+  source.addWorksheet("Other")
+  const zip = await JSZip.loadAsync(await source.xlsx.writeBuffer())
+  const xml = await zip.file("xl/workbook.xml")!.async("string")
+  zip.file(
+    "xl/workbook.xml",
+    xml.replace(
+      "</definedNames>",
+      '<definedName name="Rate" localSheetId="1" comment="A &amp; B">Revenue!$A$2</definedName></definedNames>'
+    )
+  )
+  const imported = await importWorkbookXlsx(
+    await zip.generateAsync({ type: "uint8array" }),
+    "Budget"
+  )
+  const edited = applyWorkbookOperations(imported, [
+    { op: "renameSheet", sheet: "Revenue", title: "Sales & Fees" },
+    { op: "reorderSheet", sheet: "Other", index: 0 },
+  ])
+  const bytes = await exportWorkbookXlsx(edited)
+  const reopened = XLSX.read(bytes)
+  expect(reopened.Workbook!.Names).toEqual([
+    expect.objectContaining({ Name: "Rate", Ref: "'Sales & Fees'!$A$1" }),
+    expect.objectContaining({
+      Name: "Rate",
+      Ref: "'Sales & Fees'!$A$2",
+      Sheet: 0,
+      Comment: "A &amp; B",
+    }),
+  ])
+  expect(reopened.Sheets["Sales & Fees"].B1).toMatchObject({ f: "Rate*2", v: 40 })
+  expect(await validateXlsxPackage(bytes, edited)).toBe(true)
+  const removed = applyWorkbookOperations(edited, [{ op: "deleteSheet", sheet: "Other" }])
+  expect(XLSX.read(await exportWorkbookXlsx(removed)).Workbook!.Names).toHaveLength(1)
+  expect(
+    await validateXlsxPackage(await exportWorkbookXlsx({ ...edited, definedNames: [] }), edited)
+  ).toBe(false)
+})
+
+it("reports unsupported defined name semantics instead of silently dropping a formula dependency", async () => {
+  const source = new ExcelJS.Workbook()
+  source.addWorksheet("Report").getCell("A1").name = "Rate"
+  const zip = await JSZip.loadAsync(await source.xlsx.writeBuffer())
+  const xml = await zip.file("xl/workbook.xml")!.async("string")
+  zip.file("xl/workbook.xml", xml.replace('name="Rate"', 'name="Rate" workbookParameter="1"'))
+  const result = await importWorkbookXlsx(await zip.generateAsync({ type: "uint8array" }), "Budget")
+  expect(result.unsupportedFeatures).toContain(UNSUPPORTED_FEATURES.definedNames)
+})
+
+it("detects changed native date serials when verifying an output", async () => {
+  const workbook = createWorkbook("Calendar")
+  workbook.sheets[0].cells.A1 = { type: "date", value: "2026-12-27" }
+  const bytes = await exportWorkbookXlsx(workbook)
+  workbook.sheets[0].cells.A1.value = "2026-12-28"
+  expect(await validateXlsxPackage(bytes, workbook)).toBe(false)
+})
+
+it("round-trips native error constants and cached formula errors without changing their codes", async () => {
+  const source = new ExcelJS.Workbook()
+  const sheet = source.addWorksheet("Errors")
+  const errors = [
+    "#N/A",
+    "#DIV/0!",
+    "#NULL!",
+    "#REF!",
+    "#NUM!",
+    "#VALUE!",
+    "#NAME?",
+    "#SPILL!",
+    "#CALC!",
+  ]
+  errors.forEach((error, index) => {
+    const result = { error: error as ExcelJS.ErrorValue }
+    sheet.getCell(`A${index + 1}`).value = result
+    sheet.getCell(`B${index + 1}`).value = { formula: `A${index + 1}`, result }
+  })
+  const workbook = await importWorkbookXlsx(
+    new Uint8Array(await source.xlsx.writeBuffer()),
+    "Errors"
+  )
+  const output = await exportWorkbookXlsx(workbook)
+  const reopened = new ExcelJS.Workbook()
+  await reopened.xlsx.load(output.buffer as ArrayBuffer)
+  errors.forEach((error, i) => {
+    const ref = `A${i + 1}`
+    expect(workbook.sheets[0].cells[ref]).toMatchObject({ type: "error", value: error })
+    expect(reopened.worksheets[0].getCell(ref).value).toEqual({ error })
+    expect(reopened.worksheets[0].getCell(`B${i + 1}`).value).toEqual({
+      formula: ref,
+      result: { error },
+    })
+  })
+  expect(await validateXlsxPackage(output, workbook)).toBe(true)
+  workbook.sheets[0].cells.B1.value = "#REF!"
+  expect(await validateXlsxPackage(output, workbook)).toBe(false)
+})
+
+it("recovers numeric sheet errors in existing artifacts", async () => {
+  const source = createWorkbook("Legacy")
+  source.sheets[0].cells.A1 = { type: "error", value: 42 }
+  source.sheets[0].cells.B1 = { type: "error", formula: "1/0", value: 7 }
+  const sheet = XLSX.read(await exportWorkbookXlsx(source)).Sheets.Sheet1
+  expect(sheet.A1).toMatchObject({ t: "e", v: 42, w: "#N/A" })
+  expect(sheet.B1).toMatchObject({ t: "e", v: 7, w: "#DIV/0!", f: "1/0" })
+})
+
+it("recalculates imported name dependencies and refuses a package containing old results", async () => {
+  const source = new ExcelJS.Workbook()
+  const data = source.addWorksheet("Revenue")
+  data.getCell("A1").value = 20
+  data.getCell("A1").name = "Rate"
+  data.getCell("B1").value = { formula: "Rate*2", result: 40 }
+  data.getCell("C1").value = { formula: "B1*2", result: 80 }
+  const imported = await importWorkbookXlsx(
+    new Uint8Array(await source.xlsx.writeBuffer()),
+    "Budget"
+  )
+  const edited = applyWorkbookOperations(imported, [
+    { op: "setCell", sheet: "Revenue", cell: "A1", value: { type: "number", value: 30 } },
+  ])
+  const stale = await exportWorkbookXlsx(edited)
+  const result = recalculateWorkbook(edited, await loadFormulaFunctions())
+  expect(result).toMatchObject({ evaluated: 2, errorCount: 0, issueCount: 0 })
+  const bytes = await exportWorkbookXlsx(edited)
+  expect(await validateXlsxPackage(bytes, edited)).toBe(true)
+  const cells = XLSX.read(bytes).Sheets.Revenue
+  expect([cells.A1.v, cells.B1.v, cells.C1.v]).toEqual([30, 60, 120])
+  expect(await validateXlsxPackage(stale, edited)).toBe(false)
 })

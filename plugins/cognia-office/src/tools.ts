@@ -3,10 +3,11 @@ import {
   MAX_STYLED_RANGE_CELLS,
   WORKBOOK_BORDER_STYLES,
   WORKBOOK_STYLE_LIMITS,
+  type SheetSelector,
   type WorkbookOperation,
 } from "./model"
 import { DEFAULT_READ_CELLS, MAX_READ_CELLS } from "./read-range"
-import { createOfficeRuntime, type OfficePluginContext } from "./runtime"
+import { createOfficeRuntime, MAX_LARK_SYNC_CELLS, type OfficePluginContext } from "./runtime"
 
 export const OFFICE_TOOL_NAMES = [
   "office_create_workbook",
@@ -125,8 +126,8 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           "references across every sheet the way Excel does; references into deleted cells " +
           "become #REF!. Every formula is then recalculated and its computed value stored. " +
           "recalculation lists error results (errorCells) and formulas the engine could not " +
-          "evaluate (issues: circular → #REF!, unsupported or syntax → cached value kept, else " +
-          "an error); fix those before relying on the numbers.",
+          "evaluate (circular references give #REF!, unsupported formulas give #NAME? or #VALUE!). " +
+          "Resolve these issues before relying on the numbers.",
         parametersSchema: {
           type: "object",
           properties: {
@@ -139,15 +140,11 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           additionalProperties: false,
         },
       },
-      execute: async (args, toolCtx) =>
+      execute: async (args, tc) =>
         runtime.applyOperations({
-          ...(args as {
-            artifactId: string
-            expectedVersion: number
-            operations: WorkbookOperation[]
-            changeDescription?: string
-          }),
-          signal: toolCtx.signal,
+          ...(args as Parameters<typeof runtime.applyOperations>[0]),
+          agentAuthored: true,
+          signal: tc.signal,
         }),
     }),
     definePluginTool({
@@ -239,8 +236,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       definition: {
         name: OFFICE_TOOL_NAMES[7],
         requiredPermissions: ["artifact:read", "builtin-skills:invoke"],
-        description:
-          "Create a Lark Sheets workbook through the audited built-in Lark skill bridge.",
+        description: `Create a Lark Sheets workbook from visible worksheets. The workbook must contain no hidden sheets and at most ${MAX_LARK_SYNC_CELLS} cells across all rectangles from A1 to the last cell, including blanks.`,
         parametersSchema: {
           type: "object",
           properties: {
@@ -284,7 +280,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           type: "object",
           properties: {
             artifactId: artifactIdSchema,
-            sheet: { type: "string", minLength: 1, description: "Sheet id or title." },
+            sheet: sheetSelectorSchema,
             range: {
               ...rangeSchema,
               description: "A1 range on that sheet; defaults to its used range.",
@@ -319,7 +315,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
       execute: async (args) => {
         const { artifactId, ...options } = args as {
           artifactId: string
-          sheet?: string
+          sheet?: SheetSelector
           range?: string
           maxCells?: number
           includeFormulas?: boolean
@@ -337,7 +333,8 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         description: "List the saved version history of a workbook artifact.",
         parametersSchema: artifactOnlySchema,
       },
-      execute: async (args) => runtime.listVersions((args as { artifactId: string }).artifactId),
+      execute: async (args, toolCtx) =>
+        runtime.listVersions((args as { artifactId: string }).artifactId, toolCtx.signal),
     }),
     definePluginTool({
       name: OFFICE_TOOL_NAMES[10],
@@ -346,7 +343,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         requiredPermissions: ["artifact:read", "artifact:write"],
         description:
           "Restore a workbook artifact to a saved version (from office_list_versions). The " +
-          "restore is itself a new version, so it can be undone the same way.",
+          "restore creates a new version once applied. If staged is review, wait for user approval.",
         parametersSchema: {
           type: "object",
           properties: {
@@ -358,10 +355,12 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.restoreVersion(
-          args as { artifactId: string; versionId: string; expectedVersion: number }
-        ),
+      execute: async (args, toolCtx) =>
+        runtime.restoreVersion({
+          ...(args as { artifactId: string; versionId: string; expectedVersion: number }),
+          agentAuthored: true,
+          signal: toolCtx.signal,
+        }),
     }),
   ]
 }
@@ -469,9 +468,21 @@ const cellSchema = {
   additionalProperties: false,
 } as const
 
-const operationBaseProperties = {
-  sheet: { type: "string", minLength: 1 },
+const sheetSelectorSchema = {
+  description:
+    "Unique sheet id or title. Pass {id} from office_inspect_workbook to specify the id explicitly.",
+  anyOf: [
+    { type: "string", minLength: 1 },
+    {
+      type: "object",
+      properties: { id: { type: "string", minLength: 1 } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  ],
 } as const
+
+const operationBaseProperties = { sheet: sheetSelectorSchema } as const
 
 const operationArraySchema = {
   type: "array",

@@ -7,7 +7,9 @@
 
 import { decodeRange, encodeCell, encodeRange, type RangeAddress } from "./a1"
 import {
+  resolveSheetIndex,
   usedRangeAddress,
+  type SheetSelector,
   WORKBOOK_MAX_COLUMN,
   WORKBOOK_MAX_ROW,
   type WorkbookCell,
@@ -43,7 +45,7 @@ export interface WorkbookRead {
 
 export interface ReadWorkbookOptions {
   /** Sheet id or title; every sheet when omitted. */
-  sheet?: string
+  sheet?: SheetSelector
   /** A1 range to read on that sheet; its used range when omitted. */
   range?: string
   maxCells?: number
@@ -62,11 +64,7 @@ export function readWorkbook(
   const sheets =
     options.sheet === undefined
       ? workbook.sheets
-      : [
-          workbook.sheets.find(
-            (candidate) => candidate.id === options.sheet || candidate.title === options.sheet
-          ) ?? missingSheet(options.sheet),
-        ]
+      : [workbook.sheets[resolveSheetIndex(workbook, options.sheet)]]
   const requested = options.range === undefined ? undefined : parseRange(options.range)
   let budget = budgetLimit
   let truncated = false
@@ -77,10 +75,6 @@ export function readWorkbook(
     return read
   })
   return { sheets: reads, truncated, cellsReturned: budgetLimit - budget }
-}
-
-function missingSheet(sheet: string): never {
-  throw new Error(`sheet not found: ${sheet}`)
 }
 
 function parseRange(value: string): RangeAddress {

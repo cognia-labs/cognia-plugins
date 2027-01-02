@@ -32,7 +32,8 @@ export function createOfficeEngineController(ctx: EngineContext) {
   }
   async function run(action: EngineAction): Promise<EngineStatus> {
     if (disposed) throw new Error(ctx.i18n.t("engine.disposed"))
-    if (pending && action !== "cancel") throw new Error(ctx.i18n.t("engine.busy"))
+    if (pending && (action !== "cancel" || pending === "cancel"))
+      throw new Error(ctx.i18n.t("engine.busy"))
     if (!ACTIONS.includes(action)) throw new Error(ctx.i18n.t("engine.invalidAction"))
     const request = ++sequence
     pending = action
@@ -59,7 +60,12 @@ export function createOfficeEngineController(ctx: EngineContext) {
       if (!disposed && request === sequence) {
         status = result
         error = result.error?.message
-      } else if (action === "prepare" && result.state === "preparing") {
+      } else if (
+        disposed &&
+        request === sequence &&
+        action === "prepare" &&
+        result.state === "preparing"
+      ) {
         await ctx.nodeRuntime.cancel()
       }
       return result
@@ -95,7 +101,7 @@ export function createOfficeEngineController(ctx: EngineContext) {
       disposed = true
       clearTimeout(timer)
       listeners.clear()
-      if (status?.state === "preparing") {
+      if (status?.state === "preparing" && pending !== "cancel" && pending !== "prepare") {
         try {
           await ctx.nodeRuntime.cancel()
         } catch {

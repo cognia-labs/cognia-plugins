@@ -6,7 +6,7 @@ import {
   type RecalculateOptions,
 } from "./formula-eval"
 import { createWorkbook, type WorkbookCell, type WorkbookDocument } from "./model"
-import { dateToSerial } from "./serial-date"
+import { dateCellSerial } from "./serial-date"
 
 const functions = formulajs as unknown as FormulaFunctions
 
@@ -152,7 +152,7 @@ describe("recalculateWorkbook", () => {
     ])
   })
 
-  it("keeps the cached value of what it cannot evaluate, else writes an error", () => {
+  it("reports unevaluated formulas and never uses their cached inputs downstream", () => {
     const workbook = book({
       A1: f("TaxRate*2", 40),
       A2: f("TaxRate*2"),
@@ -163,12 +163,13 @@ describe("recalculateWorkbook", () => {
       A7: f("A1:A2+1"),
     })
     const report = recalc(workbook)
-    expect(cell(workbook, "A1")).toEqual(f("TaxRate*2", 40))
+    expect(cell(workbook, "A1")).toEqual({ type: "error", formula: "TaxRate*2", value: "#NAME?" })
     expect(cell(workbook, "A2")).toMatchObject({ type: "error", value: "#NAME?" })
     expect(cell(workbook, "A3")).toMatchObject({ type: "error", value: "#VALUE!" })
     expect(cell(workbook, "A4")).toMatchObject({ type: "error", value: "#NAME?" })
-    expect(cell(workbook, "A5").value).toBe(7)
-    expect(cell(workbook, "A6").value).toBe(41)
+    expect(cell(workbook, "A5")).toEqual({ type: "error", formula: "SUM(1", value: "#NAME?" })
+    expect(cell(workbook, "A6")).toEqual({ type: "error", formula: "A1+1", value: "#NAME?" })
+    expect(report.errorCount).toBe(7)
     expect(cell(workbook, "A7")).toMatchObject({ type: "error", value: "#VALUE!" })
     expect(report.issues.map((issue) => [issue.cell, issue.kind])).toEqual([
       ["A1", "unsupported"],
@@ -193,10 +194,11 @@ describe("recalculateWorkbook", () => {
     expect(cell(workbook, "B1")).toMatchObject({ type: "number", value: 45336 })
     expect(cell(workbook, "B2")).toMatchObject({
       type: "date",
-      value: new Date(2024, 0, 16).toISOString(),
+      value: "2024-01-16",
     })
     expect(cell(workbook, "B3").type).toBe("date")
-    expect(dateToSerial(new Date(String(cell(workbook, "B3").value)))).toBe(45351)
+    expect(cell(workbook, "B3").value).toBe("2024-02-29")
+    expect(dateCellSerial(String(cell(workbook, "B3").value))).toBe(45351)
     expect(cell(workbook, "B4").value).toBe(2024)
   })
 
@@ -260,3 +262,90 @@ describe("stronglyConnected", () => {
     expect(components).toEqual([[2, 1], [0], [3]])
   })
 })
+
+it("counts blanks past the materialization limit without dropping the tail or reading a million cells", () => {
+  const workbook = book(
+    {
+      A1: n(5),
+      B1: f("COUNTBLANK(A1:A100000)"),
+      C1: f("COUNTBLANK(A1:A100001)"),
+      D1: f("COUNTBLANK(A:A)"),
+      E1: f("COUNTBLANK('Data 2'!B:B)"),
+    },
+    {
+      B1: n(0),
+      B2: f('""'),
+      B3: s(" "),
+      B5: { type: "blank" },
+      B1048576: { type: "boolean", value: false },
+    }
+  )
+  expect(recalc(workbook, { maxCellReads: 101000 })).toMatchObject({
+    status: "complete",
+    issueCount: 0,
+    errorCount: 0,
+  })
+  expect(["B1", "C1", "D1", "E1"].map((ref) => cell(workbook, ref).value)).toEqual([
+    99999, 100000, 1048575, 1048573,
+  ])
+})
+
+it("does not certify a silently clipped array as an exact result", () => {
+  const workbook = book({ A1: n(2), B1: f('COUNTIF(A:A,"")') })
+  const report = recalc(workbook)
+  if (!report.issueCount) expect(cell(workbook, "B1").value).toBe(1048575)
+  else
+    expect(report.issues).toContainEqual(
+      expect.objectContaining({ cell: "B1", kind: "unsupported" })
+    )
+})
+
+it("calculates from timezone-free workbook dates with the same clock as the exported file", () => {
+  const workbook = book({
+    A1: { type: "date", value: "2026-12-27" },
+    A2: { type: "date", value: "2026-12-27T18:00:00.000" },
+    B1: f("A2-A1"),
+  })
+  recalc(workbook)
+  expect(cell(workbook, "B1").value).toBe(0.75)
+})
+
+it("uses local names before workbook names, including ranges and case-insensitive dependencies", () => {
+  const wb = book(
+    { C1: f("rate*2", 30), D1: f("SUM(Figures)"), E1: f("ROWS(Figures)") },
+    { C1: f("rate*2", 40), A1: f("10+5", 7), A2: n(20) }
+  )
+  wb.definedNames = [
+    { name: "Rate", reference: "'Data 2'!$A$1" },
+    { name: "RATE", reference: "'Data 2'!$A$2", scopeSheetId: "sheet-2" },
+    { name: "Figures", reference: "'Data 2'!$A$1:$A$2" },
+  ]
+  expect(recalc(wb)).toMatchObject({ status: "complete", evaluated: 5, issueCount: 0 })
+  expect(cell(wb, "C1").value).toBe(30)
+  expect(cell(wb, "C1", 1).value).toBe(40)
+  expect(cell(wb, "D1").value).toBe(35)
+  expect(cell(wb, "E1").value).toBe(2)
+})
+
+it("detects cycles through a defined name before using any saved result", () => {
+  const wb = book({ A1: f("Rate+1", 5), B1: f("A1+1", 6) })
+  wb.definedNames = [{ name: "Rate", reference: "Sheet1!$B$1" }]
+  expect(recalc(wb)).toMatchObject({ evaluated: 0, issueCount: 2, errorCount: 2 })
+  expect(cell(wb, "A1").value).toBe("#REF!")
+  expect(cell(wb, "B1").value).toBe("#REF!")
+})
+
+it.each(["OFFSET(Sheet1!$A$1,1,0)", "Sheet1!A1", "Sheet1:Sheet2!$A$1", "Sheet1!$A$1,Sheet1!$A$2"])(
+  "reports unsupported name %s and invalidates its stale cache and dependents",
+  (reference) => {
+    const wb = book({ A1: n(30), B1: f("Rate*2", 40), C1: f("B1*2", 80) })
+    wb.definedNames = [{ name: "Rate", reference }]
+    expect(recalc(wb)).toMatchObject({
+      issueCount: 1,
+      issues: [{ cell: "B1", kind: "unsupported", detail: expect.stringContaining("Rate") }],
+      errorCount: 2,
+    })
+    expect(cell(wb, "B1")).toMatchObject({ type: "error", value: "#NAME?" })
+    expect(cell(wb, "C1")).toMatchObject({ type: "error", value: "#NAME?" })
+  }
+)

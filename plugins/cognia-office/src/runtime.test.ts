@@ -4,6 +4,7 @@ import type { BuiltInSkillResult } from "@cognia/plugin-sdk"
 
 type ArtifactVersion = ReturnType<PluginArtifactAPI["listVersions"]>[number]
 import manifestJson from "../plugin.json"
+import { createOfficeTools } from "./tools"
 
 jest.mock("./xlsx", () => {
   const actual = jest.requireActual("./xlsx")
@@ -405,13 +406,13 @@ it("lists and restores workbook versions, refusing unknown snapshots", async () 
     ],
     changeDescription: "Fill A1",
   })
-  const listed = runtime.listVersions(created.artifactId)
+  const listed = await runtime.listVersions(created.artifactId)
   expect(listed).toMatchObject({
     ok: true,
     currentVersion: 2,
     versions: [{ versionId: "artifact-1-v1", version: 1, title: "History" }],
   })
-  const restored = runtime.restoreVersion({
+  const restored = await runtime.restoreVersion({
     artifactId: created.artifactId,
     versionId: "artifact-1-v1",
     expectedVersion: 2,
@@ -619,5 +620,317 @@ it("keeps package integrity separate from formula validity", async () => {
     ok: false,
     reopened: true,
     recalculation: { errorCount: 1 },
+  })
+})
+
+it("requests artifact review for tool edits and returns the pending receipt unchanged", async () => {
+  const { ctx } = context()
+  const { artifactId } = await createOfficeRuntime(ctx).create({ title: "Budget" })
+  const api = (ctx as { artifact: import("@cognia/plugin-sdk").PluginArtifactAPI }).artifact
+  const current = api.getArtifact(artifactId)!
+  const write = jest
+    .spyOn(api, "updateArtifact")
+    .mockReturnValueOnce({ ...current, staged: "review" })
+  jest.mocked(api.openArtifact).mockClear()
+  const tool = createOfficeTools(ctx as never).find(
+    (entry) => entry.name === "office_apply_operations"
+  )!
+  const receipt = await tool.execute(
+    { artifactId, expectedVersion: 1, operations: [{ op: "addSheet", title: "Proposed" }] },
+    { signal: new AbortController().signal } as never
+  )
+  expect(write).toHaveBeenCalledWith(
+    artifactId,
+    expect.objectContaining({ agentAuthored: true, expectedVersion: 1 })
+  )
+  expect(receipt).toMatchObject({ ok: true, artifactId, version: 1, staged: "review" })
+  expect(api.openArtifact).not.toHaveBeenCalled()
+  expect(api.getArtifact(artifactId)).toEqual(current)
+})
+
+it("keeps manual cell edits out of the agent review flow", async () => {
+  const { ctx, updateArtifact } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({ title: "Budget" })
+  const receipt = await runtime.applyOperations({
+    artifactId,
+    expectedVersion: 1,
+    operations: [{ op: "addSheet", title: "Manual" }],
+  })
+  expect(receipt).toMatchObject({ version: 2, staged: "applied" })
+  expect(updateArtifact.mock.calls[0][1].agentAuthored).toBeFalsy()
+})
+
+it("blocks exporting a workbook that would discard a merged cell's data", async () => {
+  const { ctx, artifacts, save } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({ title: "Book" })
+  const stored = artifacts.get(artifactId)!
+  const parsed = JSON.parse(stored.content)
+  parsed.sheets[0].merges = ["A1:B1"]
+  parsed.sheets[0].cells.B1 = { type: "number", value: 0 }
+  stored.content = JSON.stringify(parsed)
+  await expect(runtime.exportXlsx(artifactId)).resolves.toMatchObject({
+    ok: false,
+    findings: [expect.objectContaining({ code: "merge.content", cell: "B1" })],
+  })
+  expect(save).not.toHaveBeenCalled()
+})
+
+it("checks the same workbook model and reopen result for validation and ordinary export", async () => {
+  const { ctx, save } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({ title: "Budget" })
+  const check = jest.mocked(validateXlsxPackage)
+  check.mockClear()
+  check.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+  expect(await runtime.validatePackage(artifactId)).toMatchObject({ ok: false, reopened: false })
+  expect(await runtime.exportXlsx(artifactId)).toMatchObject({
+    ok: false,
+    reason: "invalid-package",
+  })
+  expect(check).toHaveBeenCalledTimes(2)
+  expect(check.mock.calls.map(([, workbook]) => workbook?.title)).toEqual(["Budget", "Budget"])
+  expect(save).not.toHaveBeenCalled()
+})
+
+it("stops before a value-only sync would expose a hidden worksheet", async () => {
+  const { artifacts, ctx, invokeBuiltIn } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({
+    title: "Budget",
+    operations: [{ op: "addSheet", title: "Draft" }],
+  })
+  const artifact = artifacts.get(artifactId)!
+  const workbook = JSON.parse(artifact.content)
+  workbook.sheets[1].visibility = "veryHidden"
+  artifacts.set(artifactId, { ...artifact, content: JSON.stringify(workbook) })
+  expect(await runtime.syncLark(artifactId, "s1")).toMatchObject({
+    ok: false,
+    reason: "hidden-sheets",
+    sheets: ["Draft"],
+  })
+  expect(invokeBuiltIn).not.toHaveBeenCalled()
+})
+
+it("budgets the whole rectangular Lark payload before invoking or allocating a large sparse grid", async () => {
+  const { ctx, invokeBuiltIn } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({
+    title: "Large",
+    operations: [
+      { op: "setCell", sheet: "Sheet1", cell: "CZ10000", value: { type: "number", value: 9 } },
+    ],
+  })
+  const result = await runtime.syncLark(artifactId, "s1")
+  expect(result).toMatchObject({
+    ok: false,
+    reason: "sync-limit",
+    sheet: "Sheet1",
+    range: "A1:CZ10000",
+    cells: 1040000,
+    limit: 100000,
+    error: expect.stringMatching(/split/i),
+  })
+  expect(invokeBuiltIn).not.toHaveBeenCalled()
+})
+
+it("checks cancellation and combined sheet limits before Lark sync", async () => {
+  const { ctx, invokeBuiltIn } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({
+    title: "Many",
+    operations: [
+      { op: "setCell", sheet: "Sheet1", cell: "Z2000", value: { type: "number", value: 5 } },
+      { op: "addSheet", title: "Other" },
+      { op: "setCell", sheet: "Other", cell: "Z2000", value: { type: "number", value: 6 } },
+    ],
+  })
+  const controller = new AbortController()
+  controller.abort()
+  await expect(
+    runtime.syncLark(artifactId, "s1", { signal: controller.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(await runtime.syncLark(artifactId, "s1")).toMatchObject({
+    ok: false,
+    reason: "sync-limit",
+    cells: 104000,
+    limit: 100000,
+    sheet: "Other",
+  })
+  expect(invokeBuiltIn).not.toHaveBeenCalled()
+})
+
+it.each([
+  ["create", 0, { title: "Result" }],
+  ["import", 1, { handle: "x" }],
+] as const)(
+  "%s forwards cancellation through the Host's asynchronous owner lookup",
+  async (_verb, index, args) => {
+    const { ctx } = context()
+    if (index === 1) {
+      const bytes = await exportWorkbookXlsx(createWorkbook("Imported", "Data"))
+      ;(ctx.files.readAttachment as jest.Mock).mockResolvedValue({ bytes, name: "x.xlsx" })
+    }
+    const control = new AbortController()
+    const api = (
+      ctx as unknown as { artifact: { createArtifact: jest.Mock; openArtifact: jest.Mock } }
+    ).artifact
+    const commit = jest.fn(() => "should-not-exist")
+    api.createArtifact.mockImplementationOnce(async (options: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      control.abort()
+      options.signal?.throwIfAborted()
+      return commit()
+    })
+    const tool = createOfficeTools(ctx as never)[index]
+    await expect(
+      tool.execute(args, { sessionId: "chat-a", signal: control.signal } as never)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(api.createArtifact.mock.calls[0][0].signal).toBe(control.signal)
+    expect(commit).not.toHaveBeenCalled()
+    expect(api.openArtifact).not.toHaveBeenCalled()
+  }
+)
+
+it("does not open the file picker for a cancelled workbook import", async () => {
+  const { ctx } = context()
+  await expect(
+    createOfficeRuntime(ctx).importXlsx({ signal: AbortSignal.abort() })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(ctx.files.open).not.toHaveBeenCalled()
+})
+
+describe("history after reactivation", () => {
+  async function coldHistory() {
+    const { ctx, artifacts } = context()
+    const { artifactId } = await createOfficeRuntime(ctx).create({ title: "History" })
+    const current = artifacts.get(artifactId)!
+    const saved = {
+      id: "v1",
+      artifactId,
+      title: "History",
+      content: current.content,
+      version: 1,
+      createdAt: new Date(),
+    }
+    current.version = 2
+    const listVersions = jest.fn(() => [])
+    const loadVersions = jest.fn(async (_id: string) => [saved])
+    const restoreVersion = jest.fn((_id: string, _version: string, expected: number) => {
+      if (current.version !== expected) throw new Error("version conflict")
+      return { ...current, version: expected + 1 }
+    })
+    const api = (ctx as Parameters<typeof createOfficeTools>[0]).artifact
+    Object.assign(api, { listVersions, loadVersions, restoreVersion })
+    const tools = createOfficeTools(ctx)
+    const list = (signal?: AbortSignal) => tools[9].execute({ artifactId }, { signal } as never)
+    const restore = (signal?: AbortSignal) =>
+      tools[10].execute({ artifactId, versionId: "v1", expectedVersion: 2 }, { signal } as never)
+    jest.mocked(api.openArtifact).mockClear()
+    return {
+      artifactId,
+      current,
+      saved,
+      list,
+      restore,
+      api,
+      listVersions,
+      loadVersions,
+      restoreVersion,
+    }
+  }
+  it("proposes an agent restore for review and preserves the live version", async () => {
+    const f = await coldHistory()
+    const before = { ...f.current }
+    f.restoreVersion.mockImplementationOnce(
+      (_id, _version, expected, options?: { agentAuthored?: boolean }) => {
+        if (!options?.agentAuthored) throw new Error("Agent request bypassed review")
+        return { ...f.current, version: expected, staged: "review" }
+      }
+    )
+    await expect(f.restore()).resolves.toMatchObject({
+      ok: true,
+      artifactId: f.artifactId,
+      version: 2,
+      staged: "review",
+    })
+    expect(f.current).toEqual(before)
+    expect(f.api.openArtifact).not.toHaveBeenCalled()
+  })
+  it("leaves the preview closed when the revision already matches", async () => {
+    const f = await coldHistory()
+    f.restoreVersion.mockReturnValueOnce(f.current)
+    await expect(f.restore()).resolves.toMatchObject({ version: 2, staged: "unchanged" })
+    expect(f.api.openArtifact).not.toHaveBeenCalled()
+  })
+
+  it("loads the persisted history independently for listing and restoring with a cold cache", async () => {
+    const f = await coldHistory()
+    await expect(f.list()).resolves.toMatchObject({
+      currentVersion: 2,
+      versions: [{ versionId: "v1", version: 1 }],
+    })
+    await expect(f.restore()).resolves.toMatchObject({ version: 3, staged: "applied" })
+    expect(f.api.openArtifact).toHaveBeenCalledWith(f.artifactId)
+    expect(f.loadVersions).toHaveBeenCalledTimes(2)
+    expect(f.loadVersions).toHaveBeenCalledWith(f.artifactId)
+    expect(f.listVersions).not.toHaveBeenCalled()
+    expect(f.restoreVersion).toHaveBeenCalledWith(f.artifactId, "v1", 2, { agentAuthored: true })
+  })
+  it("preserves an empty loaded history without falling back to stale memory", async () => {
+    const f = await coldHistory()
+    f.loadVersions.mockResolvedValue([])
+    Object.assign(f.api, { listVersions: jest.fn(() => [f.saved]) })
+    await expect(f.list()).resolves.toMatchObject({ versions: [] })
+    await expect(f.restore()).rejects.toThrow("version not found")
+    expect(f.restoreVersion).not.toHaveBeenCalled()
+  })
+  it.each(["list", "restore"] as const)(
+    "stops %s on cancellation before or during history loading",
+    async (action) => {
+      const f = await coldHistory()
+      await expect(f[action](AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" })
+      expect(f.loadVersions).not.toHaveBeenCalled()
+      const control = new AbortController()
+      f.loadVersions.mockImplementationOnce(async () => {
+        control.abort()
+        return [f.saved]
+      })
+      await expect(f[action](control.signal)).rejects.toMatchObject({ name: "AbortError" })
+      expect(f.restoreVersion).not.toHaveBeenCalled()
+      expect(f.api.openArtifact).not.toHaveBeenCalled()
+    }
+  )
+  it.each(["list", "restore"] as const)(
+    "rejects %s for a foreign version or a failed load",
+    async (action) => {
+      const f = await coldHistory()
+      f.loadVersions.mockResolvedValueOnce([{ ...f.saved, artifactId: "other" }])
+      await expect(f[action]()).rejects.toThrow(/different artifact/)
+      f.loadVersions.mockRejectedValueOnce(new Error("history unavailable"))
+      await expect(f[action]()).rejects.toThrow("history unavailable")
+      expect(f.listVersions).not.toHaveBeenCalled()
+      expect(f.restoreVersion).not.toHaveBeenCalled()
+    }
+  )
+  it("keeps the caller's expected version if another edit lands during loading", async () => {
+    const f = await coldHistory()
+    f.loadVersions.mockImplementationOnce(async () => {
+      f.current.version = 3
+      return [f.saved]
+    })
+    await expect(f.restore()).rejects.toThrow("version conflict")
+    expect(f.restoreVersion).toHaveBeenCalledWith(f.artifactId, "v1", 2, { agentAuthored: true })
+    expect(f.api.openArtifact).not.toHaveBeenCalled()
+  })
+  it("checks ownership again after the history read", async () => {
+    const f = await coldHistory()
+    f.loadVersions.mockImplementationOnce(async () => {
+      f.current.metadata!.plugin!.ownerPluginId = "other"
+      return [f.saved]
+    })
+    await expect(f.restore()).rejects.toThrow("not owned")
+    expect(f.restoreVersion).not.toHaveBeenCalled()
   })
 })

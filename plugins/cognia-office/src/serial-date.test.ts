@@ -15,3 +15,11 @@ describe("serial dates", () => {
     expect(dateToSerial(date)).toBe(45306.25)
   })
 })
+
+it("accounts for the 1900 leap-day gap without shifting dates in January or February", () => {
+  expect(dateToSerial(new Date(1900, 0, 1))).toBe(1)
+  expect(dateToSerial(new Date(1900, 1, 28, 12))).toBe(59.5)
+  expect(dateToSerial(new Date(1900, 2, 1))).toBe(61)
+  expect(serialToDate(1)).toEqual(new Date(1900, 0, 1))
+  expect(serialToDate(59.5)).toEqual(new Date(1900, 1, 28, 12))
+})

@@ -32,7 +32,7 @@ describe("parseCellInput", () => {
     expect(parseCellInput("true")).toEqual({ type: "boolean", value: true })
     expect(parseCellInput("2024-02-29")).toEqual({
       type: "date",
-      value: new Date(2024, 1, 29).toISOString(),
+      value: "2024-02-29",
     })
     expect(parseCellInput("2023-02-29")).toEqual({ type: "string", value: "2023-02-29" })
     expect(parseCellInput("=")).toEqual({ type: "string", value: "=" })
@@ -43,6 +43,7 @@ describe("parseCellInput", () => {
 describe("cellInputText", () => {
   it("shows the formula, or the raw value in a form that parses back", () => {
     expect(cellInputText(undefined)).toBe("")
+    expect(cellInputText({ type: "date", value: "2024-02-29" })).toBe("2024-02-29")
     expect(cellInputText({ type: "number", formula: "A1*2", value: 4 })).toBe("=A1*2")
     expect(cellInputText({ type: "boolean", value: false })).toBe("FALSE")
     expect(cellInputText({ type: "date", value: new Date(2024, 0, 5).toISOString() })).toBe(
@@ -155,7 +156,7 @@ describe("editable preview grid", () => {
     expect(applyEdit).toHaveBeenCalledWith("a1", 3, [
       {
         op: "setCell",
-        sheet: "Sheet1",
+        sheet: { id: "sheet-1" },
         cell: "B2",
         value: { type: "number", formula: "A1*10" },
       },
@@ -182,28 +183,94 @@ describe("editable preview grid", () => {
     key(grid(), "Delete")
     await flush()
     expect(applyEdit).toHaveBeenLastCalledWith("a1", 3, [
-      { op: "clearRange", sheet: "Sheet1", range: "A1", target: "contents" },
+      { op: "clearRange", sheet: { id: "sheet-1" }, range: "A1", target: "contents" },
     ])
     td("B1").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
     type("4")
     input()!.dispatchEvent(new FocusEvent("blur"))
     await flush()
     expect(applyEdit).toHaveBeenLastCalledWith("a1", 3, [
-      { op: "setCell", sheet: "Sheet1", cell: "B1", value: { type: "number", value: 4 } },
+      { op: "setCell", sheet: { id: "sheet-1" }, cell: "B1", value: { type: "number", value: 4 } },
     ])
     expect(container.querySelector(".copv-edit-status")).toBeNull()
   })
 
-  it("keeps the draft across a re-render and uses the updated version", async () => {
+  it("keeps the draft across a re-render of the same version", async () => {
     const applyEdit = jest.fn().mockResolvedValue({ ok: true })
     const { artifact, grid, handle, input, key, type } = mount(sample(), applyEdit)
     key(grid(), "F2")
     type("42")
-    handle.update?.({ ...artifact, version: 4 })
+    handle.update?.({ ...artifact })
     expect(input()?.value).toBe("42")
     key(input()!, "Tab")
     await flush()
-    expect(applyEdit).toHaveBeenCalledWith("a1", 4, expect.any(Array))
+    expect(applyEdit).toHaveBeenCalledWith("a1", 3, [
+      { op: "setCell", sheet: { id: "sheet-1" }, cell: "A1", value: { type: "number", value: 42 } },
+    ])
+  })
+
+  it.each(["reorder", "delete", "overwrite"])(
+    "recovers the draft after %s without committing to a new target or version",
+    async (kind) => {
+      const workbook = applyWorkbookOperations(sample(), [{ op: "addSheet", title: "Archive" }])
+      const applyEdit = jest.fn().mockResolvedValue({ ok: true })
+      const { artifact, container, grid, handle, input, key, type } = mount(workbook, applyEdit)
+      key(grid(), "F2")
+      type("HUMAN")
+      const op: WorkbookOperation =
+        kind === "reorder"
+          ? { op: "reorderSheet", sheet: "Archive", index: 0 }
+          : kind === "delete"
+            ? { op: "deleteSheet", sheet: "Sheet1" }
+            : { op: "setCell", sheet: "Sheet1", cell: "A1", value: { type: "number", value: 77 } }
+      const next = applyWorkbookOperations(workbook, [op])
+      handle.update?.({ ...artifact, version: 4, content: JSON.stringify(next) })
+      await flush()
+      const recovery = container.querySelector<HTMLInputElement>('[role="alert"] input[readonly]')
+      expect(recovery?.value).toBe("HUMAN")
+      expect(recovery?.getAttribute("aria-label")).toContain("Sheet1!A1")
+      expect(input()).toBeNull()
+      expect(applyEdit).not.toHaveBeenCalled()
+      key(grid(), "F2")
+      type("Confirmed")
+      key(input()!, "Enter")
+      await flush()
+      expect(applyEdit).toHaveBeenCalledWith("a1", 4, [
+        {
+          op: "setCell",
+          sheet: { id: kind === "delete" ? "sheet-2" : "sheet-1" },
+          cell: "A1",
+          value: { type: "string", value: "Confirmed" },
+        },
+      ])
+    }
+  )
+
+  it("edits the sheet selected by id when its title collides with another id", async () => {
+    const book = applyWorkbookOperations(sample(), [{ op: "addSheet", title: "sheet-1" }])
+    const applyEdit = jest.fn().mockResolvedValue({ ok: true })
+    const { container, grid, input, key, type } = mount(book, applyEdit)
+    container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click()
+    key(grid(), "F2")
+    type("Human")
+    key(input()!, "Enter")
+    await flush()
+    const next = applyWorkbookOperations(book, applyEdit.mock.calls[0][2])
+    expect(next.sheets[0].cells.A1.value).toBe(1)
+    expect(next.sheets[1].cells.A1.value).toBe("Human")
+  })
+
+  it("submits against the version at edit start even if the preview updates before dispatch", async () => {
+    const applyEdit = jest.fn().mockRejectedValue(new Error("artifact version conflict"))
+    const { artifact, container, grid, handle, input, key } = mount(sample(), applyEdit)
+    key(grid(), "9")
+    key(input()!, "Enter")
+    handle.update?.({ ...artifact, version: 4 })
+    await flush()
+    expect(applyEdit).toHaveBeenCalledWith("a1", 3, [
+      { op: "setCell", sheet: { id: "sheet-1" }, cell: "A1", value: { type: "number", value: 9 } },
+    ])
+    expect(container.querySelector<HTMLInputElement>('[role="alert"] input')?.value).toBe("9")
   })
 
   it("explains a version conflict and blocks edits while saving", async () => {
@@ -243,6 +310,7 @@ describe("editable preview grid", () => {
 
   it("steps over cells a merge covers", () => {
     const workbook = applyWorkbookOperations(sample(), [
+      { op: "clearRange", sheet: "Sheet1", range: "B1", target: "contents" },
       { op: "merge", sheet: "Sheet1", range: "A1:B1" },
     ])
     const { grid, td, key } = mount(workbook, jest.fn())

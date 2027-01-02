@@ -151,3 +151,12 @@ it("maps cell types to JSON values", () => {
     "2026-01-02T00:00:00.000Z"
   )
 })
+
+it("requires an explicit id when another sheet title collides with an id", () => {
+  const workbook = applyWorkbookOperations(sample(), [
+    { op: "renameSheet", sheet: "Notes", title: "sheet-1" },
+  ])
+  expect(() => readWorkbook(workbook, { sheet: "sheet-1" })).toThrow(/ambiguous.*sheet-1.*sheet-2/i)
+  expect(readWorkbook(workbook, { sheet: { id: "sheet-1" } }).sheets[0].title).toBe("Data")
+  expect(readWorkbook(workbook, { sheet: { id: "sheet-2" } }).sheets[0].title).toBe("sheet-1")
+})

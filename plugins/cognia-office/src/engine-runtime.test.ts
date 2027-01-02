@@ -175,3 +175,33 @@ it("validates Agent action names and exposes real loading through the same contr
   expect(api.probe).toHaveBeenCalledTimes(1)
   await controller.dispose()
 })
+
+it("does not let a late prepare acknowledgement cancel a newer installation", async () => {
+  const { api, controller } = setup()
+  let resolve!: (status: EngineStatus) => void
+  api.prepare.mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done
+      })
+  )
+  const first = controller.run("prepare")
+  await controller.run("cancel")
+  await controller.run("prepare")
+  resolve(status("preparing"))
+  await first
+  expect(api.cancel).toHaveBeenCalledTimes(1)
+  expect(controller.status?.state).toBe("preparing")
+  await controller.dispose()
+  expect(api.cancel).toHaveBeenCalledTimes(2)
+})
+
+it("prevents a second untargeted cancellation while the first is pending", async () => {
+  const { api, controller } = setup()
+  await controller.run("prepare")
+  const first = controller.run("cancel")
+  await expect(controller.run("cancel")).rejects.toThrow()
+  await first
+  expect(api.cancel).toHaveBeenCalledTimes(1)
+  await controller.dispose()
+})

@@ -7,7 +7,7 @@ import {
   encodeRange,
   type RangeAddress,
 } from "./a1"
-import { rewriteWorkbookFormulas } from "./formula-refs"
+import { rewriteWorkbookFormulas, rewriteFormula, type FormulaEdit } from "./formula-refs"
 
 export const WORKBOOK_SCHEMA_VERSION = 1 as const
 export const WORKBOOK_ARTIFACT_KIND = "cognia-office/workbook"
@@ -93,6 +93,7 @@ export interface WorkbookCell {
 
 export interface WorkbookSheet {
   id: string
+  visibility?: "hidden" | "veryHidden"
   title: string
   cells: Record<string, WorkbookCell>
   merges: string[]
@@ -102,41 +103,58 @@ export interface WorkbookSheet {
   columnDimensions?: Record<string, { width?: number; hidden?: boolean }>
 }
 
+export interface WorkbookDefinedName {
+  name: string
+  reference: string
+  scopeSheetId?: string
+  hidden?: boolean
+  comment?: string
+}
+
 export interface WorkbookDocument {
   schemaVersion: typeof WORKBOOK_SCHEMA_VERSION
   title: string
   sheets: WorkbookSheet[]
+  definedNames?: WorkbookDefinedName[]
   unsupportedFeatures: string[]
   recalculateOnOpen: true
   sourceFilename?: string
 }
 
+export type SheetSelector = string | { id: string }
+
 export type WorkbookOperation =
-  | { op: "setCell"; sheet: string; cell: string; value: WorkbookCell }
-  | { op: "setRange"; sheet: string; range: string; values: WorkbookCell[][] }
+  | { op: "setCell"; sheet: SheetSelector; cell: string; value: WorkbookCell }
+  | { op: "setRange"; sheet: SheetSelector; range: string; values: WorkbookCell[][] }
   | { op: "addSheet"; title: string; index?: number }
-  | { op: "deleteSheet"; sheet: string }
-  | { op: "renameSheet"; sheet: string; title: string }
-  | { op: "reorderSheet"; sheet: string; index: number }
-  | { op: "merge"; sheet: string; range: string }
-  | { op: "unmerge"; sheet: string; range: string }
-  | { op: "setFilter"; sheet: string; range?: string }
-  | { op: "setFreeze"; sheet: string; rows?: number; columns?: number }
-  | { op: "setRowDimension"; sheet: string; row: number; height?: number; hidden?: boolean }
-  | { op: "setColumnDimension"; sheet: string; column: string; width?: number; hidden?: boolean }
-  | { op: "insertRows"; sheet: string; row: number; count?: number }
-  | { op: "deleteRows"; sheet: string; row: number; count?: number }
-  | { op: "insertColumns"; sheet: string; column: string; count?: number }
-  | { op: "deleteColumns"; sheet: string; column: string; count?: number }
-  | { op: "clearRange"; sheet: string; range: string; target?: WorkbookClearTarget }
+  | { op: "deleteSheet"; sheet: SheetSelector }
+  | { op: "renameSheet"; sheet: SheetSelector; title: string }
+  | { op: "reorderSheet"; sheet: SheetSelector; index: number }
+  | { op: "merge"; sheet: SheetSelector; range: string }
+  | { op: "unmerge"; sheet: SheetSelector; range: string }
+  | { op: "setFilter"; sheet: SheetSelector; range?: string }
+  | { op: "setFreeze"; sheet: SheetSelector; rows?: number; columns?: number }
+  | { op: "setRowDimension"; sheet: SheetSelector; row: number; height?: number; hidden?: boolean }
+  | {
+      op: "setColumnDimension"
+      sheet: SheetSelector
+      column: string
+      width?: number
+      hidden?: boolean
+    }
+  | { op: "insertRows"; sheet: SheetSelector; row: number; count?: number }
+  | { op: "deleteRows"; sheet: SheetSelector; row: number; count?: number }
+  | { op: "insertColumns"; sheet: SheetSelector; column: string; count?: number }
+  | { op: "deleteColumns"; sheet: SheetSelector; column: string; count?: number }
+  | { op: "clearRange"; sheet: SheetSelector; range: string; target?: WorkbookClearTarget }
   | {
       op: "setRangeStyle"
-      sheet: string
+      sheet: SheetSelector
       range: string
       style: WorkbookCellStyle
       mode?: "merge" | "replace"
     }
-  | { op: "appendRows"; sheet: string; rows: WorkbookCell[][]; column?: string }
+  | { op: "appendRows"; sheet: SheetSelector; rows: WorkbookCell[][]; column?: string }
 
 /**
  * What `clearRange` removes: whole cells (`all`, the default), only their
@@ -175,6 +193,8 @@ export const WORKBOOK_OPERATION_NAMES = [
  * maps it back to its id to show the `feature.<id>` translation.
  */
 export const UNSUPPORTED_FEATURES = {
+  definedNames:
+    "Some defined names use unsupported Excel features. Removing those names can break dependent formulas.",
   macros: "Macros are present and will not be preserved when this workbook is exported.",
   pivotTables: "Pivot tables are present and cannot be edited or preserved losslessly.",
   charts: "Complex charts are present and cannot be edited or preserved losslessly.",
@@ -231,9 +251,31 @@ export function createWorkbook(title: string, sheetTitle = "Sheet1"): WorkbookDo
  * export and any edit that leaves them in place, but refusing to read the
  * artifact would also refuse the edit that repairs it (an `unmerge`).
  */
-const READABLE_ERROR_CODES = new Set(["merge.overlap"])
+const READABLE_ERROR_CODES = new Set(["merge.overlap", "merge.content"])
+
+const EXCEL_ERROR_CODES: Record<number, string> = {
+  0: "#NULL!",
+  7: "#DIV/0!",
+  15: "#VALUE!",
+  23: "#REF!",
+  29: "#NAME?",
+  36: "#NUM!",
+  42: "#N/A",
+  43: "#GETTING_DATA",
+}
+const EXCEL_ERRORS = new Set([...Object.values(EXCEL_ERROR_CODES), "#SPILL!", "#CALC!"])
+
+export function excelErrorLiteral(value: unknown, display?: string): string {
+  if (display && EXCEL_ERRORS.has(display)) return display
+  if (typeof value === "number") return EXCEL_ERROR_CODES[value] ?? "#VALUE!"
+  return typeof value === "string" && EXCEL_ERRORS.has(value) ? value : "#VALUE!"
+}
 
 export function parseWorkbook(content: string): WorkbookDocument {
+  return parseWorkbookWithFindings(content).workbook
+}
+
+export function parseWorkbookWithFindings(content: string) {
   const parsed = JSON.parse(content) as WorkbookDocument
   if (parsed.schemaVersion !== WORKBOOK_SCHEMA_VERSION) {
     throw new Error(`unsupported workbook schema version: ${String(parsed.schemaVersion)}`)
@@ -243,7 +285,14 @@ export function parseWorkbook(content: string): WorkbookDocument {
     (finding) => finding.severity === "error" && !READABLE_ERROR_CODES.has(finding.code)
   )
   if (error) throw new Error(`${error.code}: ${error.message}`)
-  return parsed
+  for (const sheet of parsed.sheets) {
+    for (const key in sheet.cells) {
+      const cell = sheet.cells[key]
+      if (cell.type === "error" && typeof cell.value === "number")
+        cell.value = excelErrorLiteral(cell.value)
+    }
+  }
+  return { workbook: parsed, findings }
 }
 
 export function applyWorkbookOperations(
@@ -274,9 +323,34 @@ export function validateWorkbook(workbook: WorkbookDocument): WorkbookValidation
     )
     return findings
   }
+  if (
+    workbook.sheets.every(
+      (sheet) => sheet.visibility === "hidden" || sheet.visibility === "veryHidden"
+    )
+  )
+    findings.push(
+      error(
+        "sheets.visible",
+        "A workbook must have a visible worksheet.",
+        "Add or keep a visible worksheet."
+      )
+    )
   const titles = new Set<string>()
   const ids = new Set<string>()
   for (const sheet of workbook.sheets) {
+    if (
+      sheet.visibility !== undefined &&
+      sheet.visibility !== "hidden" &&
+      sheet.visibility !== "veryHidden"
+    )
+      findings.push(
+        error(
+          "sheet.visibility",
+          "Invalid sheet visibility.",
+          "Use hidden, veryHidden or omit visibility.",
+          sheet.title
+        )
+      )
     if (!sheet.title?.trim()) {
       findings.push(
         error("sheet.title.empty", "Sheet title is required.", "Rename the sheet.", sheet.title)
@@ -317,6 +391,7 @@ export function validateWorkbook(workbook: WorkbookDocument): WorkbookValidation
     }
     titles.add(titleKey)
     ids.add(sheet.id)
+    const mergeEvents: MergeEvent[] = []
     for (const [ref, cell] of Object.entries(sheet.cells)) {
       if (!isCellRef(ref)) {
         findings.push(
@@ -328,6 +403,12 @@ export function validateWorkbook(workbook: WorkbookDocument): WorkbookValidation
             ref
           )
         )
+      } else if (
+        sheet.merges.length &&
+        (cell.formula || (cell.type !== "blank" && cell.value !== undefined))
+      ) {
+        const { r, c } = decodeCell(ref)
+        mergeEvents.push({ kind: "cell", row: r, column: c, ref })
       }
       for (const property of cell.style ? cellStyleProblems(cell.style) : []) {
         findings.push({
@@ -364,8 +445,16 @@ export function validateWorkbook(workbook: WorkbookDocument): WorkbookValidation
         )
       }
     }
+    const ranges: Merge[] = []
     for (const merge of sheet.merges) {
-      if (!isRangeRef(merge)) {
+      if (isRangeRef(merge)) {
+        const range = { ref: merge, ...decodeRange(merge) }
+        ranges.push(range)
+        mergeEvents.push(
+          { kind: "start", row: range.s.r, range },
+          { kind: "end", row: range.e.r, range }
+        )
+      } else {
         findings.push(
           error(
             "merge.invalid",
@@ -376,7 +465,21 @@ export function validateWorkbook(workbook: WorkbookDocument): WorkbookValidation
         )
       }
     }
-    for (const [first, second] of overlappingMerges(sheet.merges)) {
+    const overlaps = scanMerges(mergeEvents)
+    for (const { ref: merge, content: ref } of ranges) {
+      if (!ref) continue
+      findings.push({
+        ...error(
+          "merge.content",
+          `Merging ${merge} would discard the contents of ${ref}.`,
+          "Unmerge the range or explicitly move or clear the non-anchor cells before merging.",
+          sheet.title,
+          ref
+        ),
+        params: { merge, ref },
+      })
+    }
+    for (const [first, second] of overlaps) {
       findings.push({
         ...error(
           "merge.overlap",
@@ -409,6 +512,35 @@ export function validateWorkbook(workbook: WorkbookDocument): WorkbookValidation
   return findings
 }
 
+export function resolveSheetIndex(workbook: WorkbookDocument, selector: SheetSelector): number {
+  const name = typeof selector === "string" ? selector : selector.id
+  let found = -1
+  for (const [index, sheet] of workbook.sheets.entries()) {
+    if (sheet.id !== name && !(typeof selector === "string" && sheet.title === name)) continue
+    if (found !== -1) {
+      const previous = workbook.sheets[found]
+      throw new Error(
+        `Ambiguous sheet "${name}". Select by {id}: "${previous.id}" (${previous.title}) or "${sheet.id}" (${sheet.title}).`
+      )
+    }
+    found = index
+  }
+  if (found === -1) throw new Error(`sheet not found: ${name}`)
+  return found
+}
+
+function rewriteReferences(workbook: WorkbookDocument, edit: FormulaEdit): void {
+  rewriteWorkbookFormulas(workbook.sheets, edit)
+  if (!workbook.definedNames) return
+  const titles = new Map(workbook.sheets.map((sheet) => [sheet.id, sheet.title]))
+  workbook.definedNames = workbook.definedNames.filter((entry) => {
+    const scope = entry.scopeSheetId === undefined ? "" : titles.get(entry.scopeSheetId)
+    if (scope === undefined) return false
+    entry.reference = rewriteFormula(entry.reference, scope, edit)
+    return true
+  })
+}
+
 function applyOperation(workbook: WorkbookDocument, operation: WorkbookOperation): void {
   if (operation.op === "addSheet") {
     const index = operation.index ?? workbook.sheets.length
@@ -417,23 +549,20 @@ function applyOperation(workbook: WorkbookDocument, operation: WorkbookOperation
     workbook.sheets.splice(index, 0, createSheet(operation.title, nextSheetId(workbook)))
     return
   }
-  const sheetIndex = workbook.sheets.findIndex(
-    (sheet) => sheet.id === operation.sheet || sheet.title === operation.sheet
-  )
-  if (sheetIndex < 0) throw new Error(`sheet not found: ${operation.sheet}`)
+  const sheetIndex = resolveSheetIndex(workbook, operation.sheet)
   const sheet = workbook.sheets[sheetIndex]
   switch (operation.op) {
     case "deleteSheet":
       if (workbook.sheets.length === 1) throw new Error("cannot delete the last sheet")
       workbook.sheets.splice(sheetIndex, 1)
       // Formulas elsewhere that read the deleted sheet now read nothing.
-      rewriteWorkbookFormulas(workbook.sheets, { kind: "deleteSheet", sheet: sheet.title })
+      rewriteReferences(workbook, { kind: "deleteSheet", sheet: sheet.title })
       break
     case "renameSheet": {
       const from = sheet.title
       sheet.title = requireText(operation.title, "sheet title")
       if (from !== sheet.title)
-        rewriteWorkbookFormulas(workbook.sheets, { kind: "renameSheet", from, to: sheet.title })
+        rewriteReferences(workbook, { kind: "renameSheet", from, to: sheet.title })
       break
     }
     case "reorderSheet": {
@@ -542,7 +671,7 @@ function applyOperation(workbook: WorkbookDocument, operation: WorkbookOperation
       const mode = operation.op.startsWith("insert") ? "insert" : "delete"
       shiftSheetAxis(sheet, axis, at, count, mode)
       // Formulas on every sheet that read this one follow the moved cells.
-      rewriteWorkbookFormulas(workbook.sheets, {
+      rewriteReferences(workbook, {
         kind: "axis",
         sheet: sheet.title,
         axis,
@@ -739,6 +868,7 @@ export interface WorkbookSummary {
   sheets: Array<{
     id: string
     title: string
+    visibility?: WorkbookSheet["visibility"]
     usedRange?: string
     cellCount: number
     formulaCount: number
@@ -759,6 +889,7 @@ export function summarizeWorkbook(workbook: WorkbookDocument): WorkbookSummary {
       return {
         id: sheet.id,
         title: sheet.title,
+        ...(sheet.visibility ? { visibility: sheet.visibility } : {}),
         ...(range ? { usedRange: range } : {}),
         cellCount: cells.length,
         formulaCount: cells.filter((cell) => cell.formula).length,
@@ -776,20 +907,66 @@ function rangesIntersect(a: RangeAddress, b: RangeAddress): boolean {
   return a.s.r <= b.e.r && b.s.r <= a.e.r && a.s.c <= b.e.c && b.s.c <= a.e.c
 }
 
-/** Every pair of intersecting merges, found with a sort-and-sweep over rows. */
-function overlappingMerges(merges: readonly string[]): Array<[string, string]> {
-  const areas = merges
-    .filter(isRangeRef)
-    .map((ref) => ({ ref, area: decodeRange(ref) }))
-    .sort((a, b) => a.area.s.r - b.area.s.r)
-  const pairs: Array<[string, string]> = []
-  for (let i = 0; i < areas.length; i += 1) {
-    for (let j = i + 1; j < areas.length; j += 1) {
-      if (areas[j].area.s.r > areas[i].area.e.r) break
-      if (rangesIntersect(areas[i].area, areas[j].area)) pairs.push([areas[i].ref, areas[j].ref])
+interface Merge extends RangeAddress {
+  ref: string
+  content?: string
+}
+
+type MergeEvent =
+  | { kind: "start" | "end"; row: number; range: Merge }
+  | { kind: "cell"; row: number; column: number; ref: string }
+
+function scanMerges(events: MergeEvent[]): Array<[string, string]> {
+  const overlaps: Array<[string, string]> = []
+  if (!events.length) return overlaps
+  const order = { start: 0, cell: 1, end: 2 }
+  events.sort((a, b) => a.row - b.row || order[a.kind] - order[b.kind])
+  const columns = new Map<number, Set<Merge>>()
+  // Leaves group active merges by first column. Each node stores the furthest
+  // exclusive end in its subtree so a query skips all disjoint columns at once.
+  const ends = new Uint16Array(2 * WORKBOOK_MAX_COLUMN)
+  function update(range: Merge, add: boolean) {
+    const col = range.s.c
+    const active = columns.get(col) ?? new Set<Merge>()
+    if (add) {
+      active.add(range)
+      columns.set(col, active)
+    } else active.delete(range)
+    let node = WORKBOOK_MAX_COLUMN + col
+    ends[node] = 0
+    for (const other of active) ends[node] = Math.max(ends[node], other.e.c + 1)
+    while (node > 1) {
+      node >>= 1
+      ends[node] = Math.max(ends[node * 2], ends[node * 2 + 1])
     }
   }
-  return pairs
+  const hits: Merge[] = []
+  function query(left: number, right: number, node = 1, start = 0, width = WORKBOOK_MAX_COLUMN) {
+    if (ends[node] <= left || start > right) return
+    if (width === 1) {
+      for (const range of columns.get(start)!) if (range.e.c >= left) hits.push(range)
+      return
+    }
+    const half = width / 2
+    query(left, right, node * 2, start, half)
+    query(left, right, node * 2 + 1, start + half, half)
+  }
+  for (const event of events) {
+    hits.length = 0
+    if (event.kind === "cell") {
+      query(event.column, event.column)
+      for (const range of hits) {
+        if (event.row !== range.s.r || event.column !== range.s.c) range.content ??= event.ref
+      }
+    } else {
+      if (event.kind === "start") {
+        query(event.range.s.c, event.range.e.c)
+        for (const other of hits) overlaps.push([other.ref, event.range.ref])
+      }
+      update(event.range, event.kind === "start")
+    }
+  }
+  return overlaps
 }
 
 /**

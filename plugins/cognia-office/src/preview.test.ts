@@ -577,3 +577,67 @@ it("reports ready once the grid is painted, for off-screen capture", async () =>
   await expect(handle.ready?.()).resolves.toBeUndefined()
   expect(container.querySelector("td[data-ref='A1']")?.textContent).toBe("1")
 })
+
+it("opens the first visible sheet and omits hidden and very hidden tabs", () => {
+  const workbook = applyWorkbookOperations(createWorkbook("Drafts", "Private"), [
+    { op: "addSheet", title: "Published" },
+    { op: "addSheet", title: "Draft" },
+  ])
+  workbook.sheets[0].visibility = "veryHidden"
+  workbook.sheets[0].cells.A1 = { type: "string", value: "private sample" }
+  workbook.sheets[2].visibility = "hidden"
+  const container = document.createElement("div")
+  const handle = createWorkbookRenderer(translator()).mount(
+    artifact(JSON.stringify(workbook)),
+    container
+  )
+  expect(container.querySelectorAll('[role="tab"]')).toHaveLength(1)
+  expect(container.querySelector('[aria-selected="true"]')).toHaveTextContent("Published")
+  expect(container).not.toHaveTextContent(/Private|Draft|private sample/)
+  handle.dispose()
+})
+
+it("clips merges to visible rows and keeps the same grid across engine notifications and no-op updates", async () => {
+  const t = translator()
+  const engine = createOfficeEngineController({
+    nodeRuntime: { status: async () => ({ state: "prepared", prepared: true }) },
+    i18n: { t },
+  } as never)
+  const workbook = applyWorkbookOperations(createWorkbook("Big"), [
+    { op: "merge", sheet: "Sheet1", range: "A1:A150000" },
+  ])
+  const input = artifact(JSON.stringify(workbook))
+  const container = document.createElement("div")
+  document.body.append(container)
+  const handle = createRenderer({ t, engine, onLocaleChange: () => () => {} }).mount(
+    input,
+    container
+  )
+  const grid = container.querySelector(".copv-table")
+  expect(grid!.querySelector('td[data-ref="A1"]')).toHaveAttribute("rowspan", "300")
+  const check = container.querySelector<HTMLElement>('[data-focus-key="engine:status"]')!
+  check.focus()
+  await engine.run("status")
+  expect(container.querySelector('[data-focus-key="engine:status"]')).toHaveFocus()
+  expect(container.querySelector('[data-focus-key="engine:probe"]')).toBeInTheDocument()
+  expect(container.querySelector(".copv-table")).toBe(grid)
+  handle.update?.({ ...input })
+  expect(container.querySelector(".copv-table")).toBe(grid)
+  handle.update?.({ ...input, version: 2 })
+  expect(container.querySelector(".copv-table")).not.toBe(grid)
+  handle.dispose()
+  await engine.dispose()
+})
+
+it("clips a wide merge before computing its column span", () => {
+  const workbook = applyWorkbookOperations(createWorkbook("Wide"), [
+    { op: "merge", sheet: "Sheet1", range: "A1:XFD1" },
+  ])
+  const container = document.createElement("div")
+  const handle = createWorkbookRenderer(translator()).mount(
+    artifact(JSON.stringify(workbook)),
+    container
+  )
+  expect(container.querySelector('td[data-ref="A1"]')).toHaveAttribute("colspan", "60")
+  handle.dispose()
+})

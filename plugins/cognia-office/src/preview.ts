@@ -9,10 +9,9 @@ import {
   type ExportOutcomeLike,
 } from "./export-control"
 import {
-  parseWorkbook,
+  parseWorkbookWithFindings,
   unsupportedFeatureId,
   usedRangeAddress,
-  validateWorkbook,
   WORKBOOK_BORDER_EDGES,
   type WorkbookBorderEdge,
   type WorkbookCell,
@@ -21,7 +20,7 @@ import {
   type WorkbookSheet,
   type WorkbookValidationFinding,
 } from "./model"
-import { dateToSerial } from "./serial-date"
+import { calendarValue, dateCellSerial, serialToCalendar } from "./serial-date"
 import { loadSheetJs } from "./xlsx"
 
 /** Resolves a plugin i18n key at render time so locale switches take effect. */
@@ -155,9 +154,12 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
       container.appendChild(root)
 
       let disposed = false
+      let activeSheetId: string | undefined
       let activeSheet = 0
       let renderedSheet = -1
       let content = artifact.content
+      let cached: ReturnType<typeof parseWorkbookWithFindings> | undefined
+      let engineBar: HTMLElement | undefined
       let version = artifact.version
       let loadError: string | undefined
       const exportWorkbook = deps.exportWorkbook
@@ -172,7 +174,10 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
       const editor: CellEditor | undefined = applyEdit
         ? createCellEditor({
             t,
-            commit: (operations) => applyEdit(artifact.id, version, operations),
+            get version() {
+              return version
+            },
+            commit: (expected, operations) => applyEdit(artifact.id, expected, operations),
             render: () => render(),
             isDisposed: () => disposed,
           })
@@ -195,9 +200,8 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
           root.replaceChildren(statusLine(t("preview.loading"), false))
           return
         }
-        let workbook: WorkbookDocument
         try {
-          workbook = parseWorkbook(content)
+          cached ??= parseWorkbookWithFindings(content)
         } catch (error) {
           root.replaceChildren(
             statusLine(
@@ -209,17 +213,27 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
           )
           return
         }
-        activeSheet = Math.max(0, Math.min(activeSheet, workbook.sheets.length - 1))
+        const { findings } = cached
+        const workbook = {
+          ...cached.workbook,
+          sheets: cached.workbook.sheets.filter((sheet) => !sheet.visibility),
+        }
+        const index = workbook.sheets.findIndex((sheet) => sheet.id === activeSheetId)
+        activeSheet =
+          index >= 0 ? index : Math.max(0, Math.min(activeSheet, workbook.sheets.length - 1))
+        activeSheetId = workbook.sheets[activeSheet]?.id
         renderedSheet = activeSheet
         renderWorkbook(
           root,
           workbook,
+          findings,
           activeSheet,
           t,
           mountId,
           (index, focus) => {
             if (index !== activeSheet) editor?.reset()
             activeSheet = index
+            activeSheetId = workbook.sheets[index].id
             render()
             if (focus) focusTab(root, index)
           },
@@ -228,7 +242,10 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
         const editStatus = editor?.renderStatus()
         if (editStatus) root.prepend(editStatus)
         if (exporter) root.prepend(renderExportBar(exporter, t, "copv"))
-        if (deps.engine) root.prepend(renderOfficeEngineBar(deps.engine, t))
+        if (deps.engine) {
+          engineBar = renderOfficeEngineBar(deps.engine, t)
+          root.prepend(engineBar)
+        }
         const next = root.querySelector<HTMLElement>(".copv-grid")
         if (next && scroll) {
           next.scrollTop = scroll.top
@@ -238,7 +255,15 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
       }
 
       const disposeLocale = deps.onLocaleChange(render)
-      const disposeEngine = deps.engine?.subscribe(render)
+      const engine = deps.engine
+      const disposeEngine = engine?.subscribe(() => {
+        if (!engineBar?.parentNode) return
+        const key = activeFocusKey(engineBar)
+        const updated = renderOfficeEngineBar(engine, t)
+        engineBar.replaceWith(updated)
+        engineBar = updated
+        restoreFocus(updated, key)
+      })
       render()
       // Settles once the grid (or the load error) is painted — what an
       // off-screen capture waits for instead of the loading line.
@@ -256,6 +281,8 @@ export function createWorkbookRenderer(deps: WorkbookPreviewDeps): ArtifactRende
       return {
         ready: () => painted,
         update: (updatedArtifact) => {
+          if (content === updatedArtifact.content && version === updatedArtifact.version) return
+          if (content !== updatedArtifact.content) cached = undefined
           content = updatedArtifact.content
           version = updatedArtifact.version
           render()
@@ -298,7 +325,9 @@ function restoreFocus(root: HTMLElement, key: string | undefined): void {
     candidates.find((element) => element.dataset.focusKey === key) ??
     (key.startsWith("export:")
       ? candidates.find((element) => element.dataset.focusKey === "export:run")
-      : undefined)
+      : key.startsWith("engine:")
+        ? candidates.find((element) => element.dataset.focusKey === "engine:status")
+        : undefined)
   target?.focus({ preventScroll: true })
 }
 
@@ -309,6 +338,7 @@ function focusTab(root: HTMLElement, index: number): void {
 function renderWorkbook(
   root: HTMLElement,
   workbook: WorkbookDocument,
+  findings: WorkbookValidationFinding[],
   activeSheet: number,
   t: PreviewTranslator,
   mountId: number,
@@ -316,7 +346,6 @@ function renderWorkbook(
   editor?: CellEditor
 ): void {
   root.replaceChildren()
-  const findings = validateWorkbook(workbook)
   if (findings.length) root.appendChild(renderFindings(findings, t))
 
   const sheet = workbook.sheets[activeSheet]
@@ -533,7 +562,7 @@ function renderSheet(
   viewport.setAttribute("aria-label", t("preview.grid", { name: sheet.title }))
   const frozenRows = Math.min(sheet.freeze?.rows ?? 0, geometry.rowCount)
   const frozenColumns = Math.min(sheet.freeze?.columns ?? 0, geometry.columnCount)
-  const mergeMap = createMergeMap(sheet.merges)
+  const mergeMap = createMergeMap(sheet.merges, geometry)
   const filterRange = sheet.filter ? decodeRange(sheet.filter) : undefined
 
   const table = document.createElement("table")
@@ -715,9 +744,9 @@ function cssBorder(edge: WorkbookBorderEdge): string {
 function displayValue(cell: WorkbookCell): string {
   const format = cell.style?.numberFormat
   if (cell.type === "date") {
-    const date = new Date(String(cell.value))
-    if (Number.isNaN(date.getTime())) return String(cell.value)
-    return formatDate(date, format)
+    const serial = dateCellSerial(String(cell.value))
+    if (!Number.isFinite(serial)) return String(cell.value)
+    return formatDate(serial, format)
   }
   if (cell.type === "number" && format && formatNumber) {
     try {
@@ -729,16 +758,17 @@ function displayValue(cell: WorkbookCell): string {
   return cell.value === undefined ? "" : String(cell.value)
 }
 
-function formatDate(date: Date, format: string | undefined): string {
+function formatDate(serial: number, format: string | undefined): string {
   if (format && formatNumber) {
     try {
-      return formatNumber(format, dateToSerial(date))
+      return formatNumber(format, serial)
     } catch {
       // fall through to ISO formatting
     }
   }
-  const pad = (value: number) => String(value).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return calendarValue(serialToCalendar(serial))
+    .replace("T", " ")
+    .replace(/\.000$/, "")
 }
 
 function applyCellStyle(element: HTMLElement, style: WorkbookCell["style"]): void {
@@ -770,11 +800,13 @@ function applyCellStyle(element: HTMLElement, style: WorkbookCell["style"]): voi
   if (style.alignment?.wrapText === false) element.style.whiteSpace = "nowrap"
 }
 
-function createMergeMap(ranges: string[]) {
+function createMergeMap(ranges: string[], { rowCount, columnCount }: SheetGeometry) {
   const map = new Map<string, { skip: boolean; rowSpan: number; colSpan: number }>()
   for (const ref of ranges) {
     const range = decodeRange(ref)
-    if (range.s.r < 0 || range.s.c < 0) continue
+    if (range.s.r >= rowCount || range.s.c >= columnCount) continue
+    range.e.r = Math.min(range.e.r, rowCount - 1)
+    range.e.c = Math.min(range.e.c, columnCount - 1)
     for (let row = range.s.r; row <= range.e.r; row += 1) {
       for (let column = range.s.c; column <= range.e.c; column += 1) {
         map.set(encodeCell({ r: row, c: column }), {

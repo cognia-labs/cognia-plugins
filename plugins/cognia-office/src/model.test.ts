@@ -1,3 +1,4 @@
+import * as a1 from "./a1"
 import {
   applyWorkbookOperations,
   createWorkbook,
@@ -867,4 +868,147 @@ describe("cell style limits (F13)", () => {
       bottom: { style: "double" },
     })
   })
+})
+
+it("rejects ambiguous sheet names for edits, deletion, and reordering, with explicit ids to retry", () => {
+  const workbook = applyWorkbookOperations(createWorkbook("Q2", "Budget"), [
+    { op: "addSheet", title: "sheet-1" },
+  ])
+  const changes: WorkbookOperation[] = [
+    { op: "setCell", sheet: "sheet-1", cell: "A1", value: { type: "number", value: 1 } },
+    { op: "deleteSheet", sheet: "sheet-1" },
+    { op: "reorderSheet", sheet: "sheet-1", index: 0 },
+  ]
+  for (const op of changes) {
+    expect(() => applyWorkbookOperations(workbook, [op])).toThrow(/ambiguous.*sheet-1.*sheet-2/i)
+  }
+  const result = applyWorkbookOperations(workbook, [
+    { op: "reorderSheet", sheet: { id: "sheet-2" }, index: 0 },
+    { op: "setCell", sheet: { id: "sheet-2" }, cell: "A1", value: { type: "number", value: 2 } },
+    { op: "deleteSheet", sheet: { id: "sheet-1" } },
+  ])
+  expect(result.sheets).toHaveLength(1)
+  expect(result.sheets[0]).toMatchObject({ id: "sheet-2", cells: { A1: { value: 2 } } })
+  expect(workbook.sheets[0].cells).toEqual({})
+})
+
+it("requires an explicit clear or unmerge before a non-anchor value can be hidden", () => {
+  const original = applyWorkbookOperations(createWorkbook("Budget"), [
+    { op: "setCell", sheet: "Sheet1", cell: "B1", value: { type: "number", value: 175 } },
+    { op: "setCell", sheet: "Sheet1", cell: "C1", value: { type: "number", formula: "B1+25" } },
+  ])
+  const merge: WorkbookOperation = { op: "merge", sheet: "Sheet1", range: "A1:B1" }
+  expect(() => applyWorkbookOperations(original, [merge])).toThrow(/merge.content.*A1:B1.*B1/)
+  expect(original.sheets[0].cells.B1.value).toBe(175)
+  const merged = applyWorkbookOperations(original, [
+    { op: "clearRange", sheet: "Sheet1", range: "B1", target: "contents" },
+    merge,
+  ])
+  expect(merged.sheets[0].cells.B1?.value).toBeUndefined()
+  expect(() =>
+    applyWorkbookOperations(merged, [
+      { op: "setCell", sheet: "Sheet1", cell: "B1", value: { type: "number", formula: "1+1" } },
+    ])
+  ).toThrow("merge.content")
+  original.sheets[0].merges.push("A1:B1")
+  const opened = parseWorkbook(JSON.stringify(original))
+  expect(validateWorkbook(opened)).toContainEqual(
+    expect.objectContaining({ code: "merge.content" })
+  )
+  const repaired = applyWorkbookOperations(opened, [
+    { op: "unmerge", sheet: "Sheet1", range: "A1:B1" },
+  ])
+  expect(repaired.sheets[0].cells.B1.value).toBe(175)
+})
+
+it("keeps hidden sheets out of the visible sheet count, including after edits", () => {
+  const workbook = applyWorkbookOperations(createWorkbook("Drafts", "Visible"), [
+    { op: "addSheet", title: "Archive" },
+  ])
+  workbook.sheets[1].visibility = "veryHidden"
+  expect(summarizeWorkbook(workbook).sheets[1]).toMatchObject({ visibility: "veryHidden" })
+  expect(() =>
+    applyWorkbookOperations(workbook, [{ op: "deleteSheet", sheet: "Visible" }])
+  ).toThrow("sheets.visible")
+  expect(() =>
+    parseWorkbook(
+      JSON.stringify({
+        ...workbook,
+        sheets: [{ ...workbook.sheets[0], visibility: "unknown" }],
+      })
+    )
+  ).toThrow("sheet.visibility")
+})
+
+it("normalizes numeric Excel error codes in historical artifact cells", () => {
+  const source = createWorkbook("Errors")
+  source.sheets[0].cells.A1 = { type: "error", value: 42 }
+  expect(parseWorkbook(JSON.stringify(source)).sheets[0].cells.A1.value).toBe("#N/A")
+})
+
+it("prunes disjoint columns instead of comparing every populated cell to every tall merge", () => {
+  const wb = createWorkbook("Sparse")
+  const sheet = wb.sheets[0]
+  for (let r = 0; r < 60; r++) {
+    for (let c = 0; c < 12; c++) sheet.cells[a1.encodeCell({ r, c })] = { type: "number", value: r }
+  }
+  sheet.merges = Array.from({ length: 200 }, (_, i) => {
+    const column = a1.encodeColumn(i + 24)
+    return `${column}1:${column}60`
+  })
+  let visits = 0
+  jest.isolateModules(() => {
+    jest.doMock("./a1", () => ({
+      ...a1,
+      decodeRange(ref: string) {
+        const { s, e } = a1.decodeRange(ref)
+        return {
+          s,
+          e: {
+            c: e.c,
+            get r() {
+              visits += 1
+              return e.r
+            },
+          },
+        }
+      },
+    }))
+    try {
+      const model = jest.requireActual<typeof import("./model")>("./model")
+      expect(model.validateWorkbook(wb)).toEqual([])
+    } finally {
+      jest.dontMock("./a1")
+    }
+  })
+  expect(visits).toBeGreaterThan(0)
+  expect(visits).toBeLessThan(12000)
+})
+
+it("retains each overlap and the first non-anchor value across inclusive row boundaries", () => {
+  const wb = createWorkbook("Intersect")
+  wb.sheets[0].cells = {
+    A1: { type: "number", value: 1 },
+    C3: { type: "number", value: 0 },
+    C4: { type: "boolean", value: false },
+    XFD1048576: { type: "string", formula: '""', value: "" },
+  }
+  wb.sheets[0].merges = ["A1:C3", "D1:E2", "C3:C5", "C3:D4", "C6:D6", "XFD1:XFD1048576"]
+  const findings = validateWorkbook(wb)
+  const overlaps = findings.filter((item) => item.code === "merge.overlap")
+  expect(overlaps.map((item) => item.params)).toEqual(
+    expect.arrayContaining([
+      { first: "A1:C3", second: "C3:C5" },
+      { first: "A1:C3", second: "C3:D4" },
+      { first: "C3:C5", second: "C3:D4" },
+    ])
+  )
+  expect(overlaps).toHaveLength(3)
+  const losses = findings.filter((item) => item.code === "merge.content")
+  expect(losses.map((item) => item.params)).toEqual([
+    { merge: "A1:C3", ref: "C3" },
+    { merge: "C3:C5", ref: "C4" },
+    { merge: "C3:D4", ref: "C4" },
+    { merge: "XFD1:XFD1048576", ref: "XFD1048576" },
+  ])
 })

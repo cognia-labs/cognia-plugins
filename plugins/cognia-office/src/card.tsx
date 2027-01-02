@@ -36,6 +36,7 @@ interface ResultPayload {
   cancelled?: boolean
   requiresConfirmation?: boolean
   artifactId?: string
+  staged?: "review" | "applied" | "unchanged"
   version?: number
   currentVersion?: number
   byteLength?: number
@@ -187,6 +188,12 @@ export function createWorkbookResultCard(deps: WorkbookResultCardDeps = {}) {
                 <span data-testid="workbook-result-sheets">
                   {t("card.sheets", { count: sheets.length })}
                 </span>
+              ) : null}
+              {payload.staged === "review" ? (
+                <Badge variant="secondary">{t("card.awaitingReview")}</Badge>
+              ) : null}
+              {payload.staged === "unchanged" ? (
+                <Badge variant="secondary">{t("card.unchanged")}</Badge>
               ) : null}
               {typeof version === "number" ? <span>{t("card.version", { version })}</span> : null}
               {typeof payload.cellsReturned === "number" ? (
