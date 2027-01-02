@@ -633,6 +633,48 @@ describe("incidentResponder handler", () => {
     })
   })
 
+  it("resumes an approved note using the shared durable step namespace", async () => {
+    const { context, executeAction } = pluginContext(TRIAGE_DONE, JOB_OK)
+    const steps = new Map<string, unknown>([
+      ["post-note", { outcome: "approved", approvalId: "interrupt-1", decidedAt: 2 }],
+    ])
+    const step = {
+      waitForApproval: async (name: string) => steps.get(name),
+      run: async (name: string, fn: () => Promise<unknown>) => {
+        if (!steps.has(name)) steps.set(name, await fn())
+        return steps.get(name)
+      },
+    }
+    const resume = () => createIncidentResponder(context as never)(runContext({ step }) as never)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(resume()).resolves.toMatchObject({
+        output: { status: "completed", note: { jobId: "job-1", remote: JOB_OK.output } },
+      })
+    }
+    expect(executeAction).toHaveBeenCalledTimes(1)
+  })
+
+  it("requires a retrievable job receipt before claiming success", async () => {
+    const { context } = pluginContext(TRIAGE_DONE, { status: "succeeded" })
+    await expect(createIncidentResponder(context as never)(runContext() as never)).rejects.toThrow(
+      /job id/i
+    )
+  })
+
+  it("never writes after the run is cancelled during approval", async () => {
+    const { context, executeAction } = pluginContext(TRIAGE_DONE, JOB_OK)
+    const controller = new AbortController()
+    const run = runContext({ signal: controller.signal })
+    run.step.waitForApproval.mockImplementationOnce(async () => {
+      controller.abort()
+      return { outcome: "approved", approvalId: "interrupt-1", decidedAt: 2 }
+    })
+    await expect(createIncidentResponder(context as never)(run as never)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(executeAction).not.toHaveBeenCalled()
+  })
+
   it("skips incidents below the configured minimum urgency", async () => {
     const { context, runCharacterTurn } = pluginContext(TRIAGE_DONE, JOB_OK)
     const run = runContext({

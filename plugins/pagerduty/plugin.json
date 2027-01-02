@@ -2,7 +2,7 @@
   "id": "pagerduty",
   "name": "PagerDuty",
   "nameKey": "manifest.name",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "icon": "assets/icon.png",
   "type": "frontend",
   "description": "Verified PagerDuty incident webhooks, incident actions, and an on-call responder Bot that triages incidents and posts findings back as notes.",

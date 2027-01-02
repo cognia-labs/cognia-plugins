@@ -879,7 +879,7 @@ export function createIncidentResponder(context: PluginContext): BotHandlerV1 {
     }
     run.signal.throwIfAborted()
 
-    const posted = await run.step.run("post-note", async () => {
+    const posted = await run.step.run("submit-note", async () => {
       const job = await context.integrations.executeAction({
         integrationId: "pagerduty",
         accountId: connectorAccountId,
@@ -893,6 +893,7 @@ export function createIncidentResponder(context: PluginContext): BotHandlerV1 {
       if (job.status !== "succeeded") {
         throw new Error(`PagerDuty note ${job.status}: ${job.error ?? job.id}`)
       }
+      if (!job.id) throw new Error("PagerDuty note has no job ID")
       return { jobId: job.id, remote: job.output }
     })
     return {
