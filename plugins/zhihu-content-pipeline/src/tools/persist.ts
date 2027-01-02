@@ -80,9 +80,14 @@ export function makePersistTools(dexie: PluginDexieAPI): PluginToolRegistration[
         additionalProperties: false,
       },
     },
-    execute: async (args) => {
+    execute: async (args, context) => {
+      const writerTopic = context.sessionId ? await db.writerTopic(context.sessionId) : undefined
+      const requestedTopic = asString(args.topicId).trim()
+      if (writerTopic && requestedTopic && writerTopic !== requestedTopic) {
+        throw new Error("topicId 与当前写作会话的选题不一致。")
+      }
       const row = await db.saveDraft({
-        topicId: asString(args.topicId),
+        topicId: writerTopic || requestedTopic || undefined,
         title: asString(args.title),
         markdownBody: asString(args.markdownBody),
         images: Array.isArray(args.images) ? args.images.map(asString).filter(Boolean) : [],

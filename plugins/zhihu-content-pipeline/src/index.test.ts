@@ -94,7 +94,12 @@ describe("zhihu-content-pipeline manifest", () => {
     expect(m.mcpServerPresets).toBe(STATIC_MCP_PRESETS)
     expect(m.workflowTemplates).toEqual([TOPIC_DISCOVERY_TEMPLATE])
     expect(m.agentTeamTemplates).toEqual([WRITING_CREW_TEMPLATE])
-    expect(m.dexie?.tables.map((x) => x.name)).toEqual(["topics", "research", "drafts"])
+    expect(m.dexie?.tables.map((x) => x.name)).toEqual([
+      "topics",
+      "writerSessions",
+      "research",
+      "drafts",
+    ])
     expect(m.i18n?.locales.en).toBeDefined()
     expect(m.i18n?.locales["zh-CN"]).toBeDefined()
     // Data-only fields come from plugin.json, not a second TS copy.

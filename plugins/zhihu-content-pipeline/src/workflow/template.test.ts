@@ -10,6 +10,27 @@ describe("TOPIC_DISCOVERY_TEMPLATE", () => {
     expect(t.category).toBe("automation")
   })
 
+  it("describes the manual draft, required setup and automatic-run blocker", () => {
+    const byId = Object.fromEntries(t.nodes.map((n) => [n.id, n]))
+    expect(t.name).toContain("手动草稿")
+    expect(t.description).toMatch(/默认.*(拦截|阻止)/)
+    const setup = String(byId.note.data.params?.text)
+    for (const term of [
+      "桌面",
+      "zget login",
+      "模型路由",
+      "手动",
+      "未启用",
+      "高风险",
+      "审批",
+      "09:00",
+    ]) {
+      expect(setup).toContain(term)
+    }
+    expect(byId.trigger.data.label).toMatch(/未启用/)
+    expect(byId.trigger.data.params?.cron).toBe("0 9 * * *")
+  })
+
   it("wires cron → zget hot (terminal) → ai.prompt → save-topics", () => {
     const byId = Object.fromEntries(t.nodes.map((n) => [n.id, n]))
     expect(byId.trigger.type).toBe("trigger.cron")

@@ -78,6 +78,36 @@ describe("save-topics node", () => {
     expect(topics.bulkPut).not.toHaveBeenCalled()
   })
 
+  it.each(["[]", '{"candidates":[]}', '{"topics":[]}', "```json\n[]\n```"])(
+    "accepts a valid no-match answer %s",
+    async (candidates) => {
+      const { dexie, topics } = fakeDexie()
+      const result = await makeSaveTopicsNode(dexie).execute(ctxWith({ candidates }))
+      expect(result.output).toEqual({ saved: 0, topicIds: [] })
+      expect(topics.bulkPut).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["{}", "null", '{"topics":"no"}', '[{"title":" "}]', { candidates: [1] }])(
+    "rejects a structurally invalid candidate answer %j",
+    async (candidates) => {
+      const { dexie, topics } = fakeDexie()
+      await expect(makeSaveTopicsNode(dexie).execute(ctxWith({ candidates }))).rejects.toThrow(
+        /candidate array/
+      )
+      expect(topics.bulkPut).not.toHaveBeenCalled()
+    }
+  )
+
+  it("keeps usable rows in a partially malformed array", async () => {
+    const { dexie, topics } = fakeDexie()
+    const result = await makeSaveTopicsNode(dexie).execute(
+      ctxWith({ candidates: '[{},{"title":" One "},null]' })
+    )
+    expect(result.output).toMatchObject({ saved: 1 })
+    expect(topics.bulkPut).toHaveBeenCalledWith([expect.objectContaining({ title: "One" })])
+  })
+
   it("defaults the source label when omitted or blank", async () => {
     const { dexie, topics } = fakeDexie()
     const node = makeSaveTopicsNode(dexie)

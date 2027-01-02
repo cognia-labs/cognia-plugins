@@ -13,10 +13,10 @@
  * `ReviewHost` (`db/runtime.ts`).
  */
 
-import { useId, useState } from "react"
+import { useId, useRef, useState } from "react"
 import { ChevronDownIcon, ChevronRightIcon, CopyIcon, ExternalLinkIcon } from "lucide-react"
 import type { PluginModalProps } from "@cognia/plugin-sdk"
-import { usePluginTranslations } from "@cognia/plugin-sdk/api/i18n"
+import { usePluginTranslations, type PluginTranslate } from "@cognia/plugin-sdk/api/i18n"
 import {
   Button,
   DialogDescription,
@@ -26,89 +26,200 @@ import {
   useLiveQuery,
 } from "@cognia/plugin-ui"
 import { getPipelineDb, getReviewHost } from "../db/runtime"
-import type { DraftRow, ResearchRow, TopicRow } from "../db/tables"
+import {
+  MissingReviewItemError,
+  MissingTopicError,
+  type PipelineDb,
+  type ReviewPage,
+  type PageCursor,
+  type TopicRow,
+  type DraftRow,
+  type ResearchRow,
+} from "../db/tables"
 import { PLUGIN_ID } from "../ids"
-import { startWritingForTopic } from "./start-writing"
+import { startWritingForTopic, WriterLinkError } from "./start-writing"
 
 /** 36px on touch-first narrow screens, compact from `sm` up. */
 const TOUCH_BUTTON = "h-9 sm:h-8"
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** A read that reports its failure instead of throwing into the renderer. */
-type Loaded<T> = { rows: T[] } | { error: string }
+type Loaded<T> = { value: T } | { error: unknown }
 
-function load<T>(read: (() => Promise<T[]>) | null): Promise<Loaded<T>> {
-  if (!read) return Promise.resolve({ rows: [] })
-  return read().then(
-    (rows) => ({ rows }),
-    (error: unknown) => ({ error: messageOf(error) })
+function loadFailure(t: PluginTranslate, error: unknown) {
+  if (error instanceof MissingReviewItemError)
+    return t(error.kind === "draft" ? "review.draftGone" : "review.researchGone")
+  return t("review.loadFailed", { message: messageOf(error) })
+}
+
+async function load<T>(read: Promise<T>): Promise<Loaded<T>> {
+  try {
+    return { value: await read }
+  } catch (error) {
+    return { error }
+  }
+}
+
+function Body({
+  db,
+  view,
+  id,
+  bodyId,
+}: {
+  db: PipelineDb
+  view: "drafts" | "research"
+  id: string
+  bodyId: string
+}) {
+  const t = usePluginTranslations(PLUGIN_ID)
+  const result = useLiveQuery(
+    () => load<ResearchRow | DraftRow>(view === "drafts" ? db.getDraft(id) : db.getResearch(id)),
+    [db, view, id]
+  )
+  if (!result) return <p>{t("review.loading")}</p>
+  if ("error" in result) {
+    return (
+      <p id={bodyId} role="alert">
+        {loadFailure(t, result.error)}
+      </p>
+    )
+  }
+  const row = result.value
+  if ("markdownBody" in row) {
+    return (
+      <pre
+        id={bodyId}
+        className="max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs break-words whitespace-pre-wrap"
+        data-testid="zhihu-review-draft-body"
+      >
+        {row.markdownBody}
+      </pre>
+    )
+  }
+  return (
+    <div id={bodyId}>
+      <p className="break-words whitespace-pre-wrap">{row.content}</p>
+      {row.sourceUrl ? (
+        <a
+          href={row.sourceUrl}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="inline-flex min-h-9 items-center gap-1 break-all text-muted-foreground underline-offset-4 focus-visible:underline focus-visible:outline-none sm:min-h-0 [@media(hover:hover)]:hover:underline"
+        >
+          <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
+          {t("review.researchSource")}: {row.sourceUrl}
+        </a>
+      ) : null}
+    </div>
   )
 }
+
+const VIEWS = ["candidates", "research", "drafts"] as const
 
 export function ReviewModal({ onClose }: PluginModalProps) {
   const t = usePluginTranslations(PLUGIN_ID)
   const db = getPipelineDb()
   const host = getReviewHost()
   const headingId = useId()
-  const [actionError, setActionError] = useState<string | null>(null)
+  const actionVersion = useRef(0)
+  const [actionError, setActionError] = useState<string | MissingReviewItemError | null>(null)
+  const [retryTopic, setRetryTopic] = useState<TopicRow | null>(null)
   const [starting, setStarting] = useState<string | null>(null)
-  const [openDrafts, setOpenDrafts] = useState<ReadonlySet<string>>(() => new Set())
-
-  const topics = useLiveQuery<Loaded<TopicRow>>(() => load(db ? () => db.listTopics() : null), [db])
-  const research = useLiveQuery<Loaded<ResearchRow>>(
-    () => load(db ? () => db.listResearch() : null),
-    [db]
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [view, setView] = useState<ReviewPage["view"]>("candidates")
+  const [history, setHistory] = useState<PageCursor[]>([])
+  const before = history.at(-1)
+  const request = useLiveQuery(
+    async () =>
+      db ? { before, view, result: await load(db.reviewPage(view, before)) } : undefined,
+    [db, view, before]
   )
-  const drafts = useLiveQuery<Loaded<DraftRow>>(() => load(db ? () => db.listDrafts() : null), [db])
+  const result = request?.view === view && request.before === before ? request.result : undefined
+  const page = result && "value" in result ? result.value : undefined
+  const next = page?.next
+  const loadError = result && "error" in result ? loadFailure(t, result.error) : undefined
 
-  const loadError = [topics, research, drafts].find((result): result is { error: string } =>
-    Boolean(result && "error" in result)
-  )?.error
-  const allTopics = topics && "rows" in topics ? topics.rows : undefined
-  const candidates = allTopics?.filter((topic) => topic.status === "candidate")
-  const topicsById = new Map((allTopics ?? []).map((topic) => [topic.id, topic]))
+  function resetAction() {
+    actionVersion.current += 1
+    setActionError(null)
+    setRetryTopic(null)
+    return actionVersion.current
+  }
+
+  function navigate(section: ReviewPage["view"], cursors: PageCursor[]) {
+    resetAction()
+    setView(section)
+    setHistory(cursors)
+    setExpanded(new Set())
+  }
 
   async function onStart(topic: TopicRow) {
     if (!db || !host) return
-    setActionError(null)
+    const action = resetAction()
     setStarting(topic.id)
     try {
       await startWritingForTopic(topic, {
         startSeededSession: (input) => host.session.startSeededSession(input),
-        markTopicStatus: (id, status, sessionId) => db.setTopicStatus(id, status, sessionId),
+        db,
+        switchSession: (id) => host.session.switchSession(id),
         sessionTitle: (title) => t("session.title", { title }),
       })
-      onClose()
+      if (action === actionVersion.current) onClose()
     } catch (error) {
-      setActionError(t("review.startFailed", { message: messageOf(error) }))
+      if (action !== actionVersion.current) return
+      if (error instanceof WriterLinkError) {
+        const removed = error.cause instanceof MissingTopicError
+        if (!removed) setRetryTopic(topic)
+        setActionError(
+          t("review.linkFailed", {
+            sessionId: error.sessionId,
+            message: removed ? t("review.topicGone") : error.message,
+          })
+        )
+      } else {
+        setActionError(
+          error instanceof MissingTopicError
+            ? t("review.topicGone")
+            : t("review.startFailed", { message: messageOf(error) })
+        )
+      }
     } finally {
       setStarting(null)
     }
   }
 
-  async function onCopy(draft: DraftRow) {
-    if (!host) return
+  async function onCopy(id: string) {
+    if (!db || !host) return
+    const action = resetAction()
     try {
+      const draft = await db.getDraft(id)
+      if (action !== actionVersion.current) return
       await host.clipboard.writeText(draft.markdownBody)
-      host.ui.showToast(t("review.draftCopied"), "success")
+      if (action === actionVersion.current) host.ui.showToast(t("review.draftCopied"), "success")
     } catch (error) {
-      setActionError(t("review.draftCopyFailed", { message: messageOf(error) }))
+      if (action !== actionVersion.current) return
+      setActionError(
+        error instanceof MissingReviewItemError
+          ? error
+          : t("review.draftCopyFailed", { message: messageOf(error) })
+      )
     }
   }
 
   async function onOpenSession(sessionId: string) {
     if (!host) return
+    const action = resetAction()
     try {
       await host.session.switchSession(sessionId)
-      onClose()
+      if (action === actionVersion.current) onClose()
     } catch (error) {
+      if (action !== actionVersion.current) return
       setActionError(t("review.draftOpenFailed", { message: messageOf(error) }))
     }
   }
 
-  const toggleDraft = (id: string) =>
-    setOpenDrafts((previous) => {
+  const toggle = (id: string) =>
+    setExpanded((previous) => {
       const next = new Set(previous)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -131,22 +242,46 @@ export function ReviewModal({ onClose }: PluginModalProps) {
 
         {loadError ? (
           <p role="alert" className="text-xs text-destructive">
-            {t("review.loadFailed", { message: loadError })}
+            {loadError}
           </p>
         ) : null}
         {actionError ? (
           <p role="alert" className="text-xs text-destructive" data-testid="zhihu-review-error">
-            {actionError}
+            {typeof actionError === "string" ? actionError : loadFailure(t, actionError)}
+            {retryTopic ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className={TOUCH_BUTTON}
+                onClick={() => void onStart(retryTopic)}
+              >
+                {t("review.linkRetry")}
+              </Button>
+            ) : null}
           </p>
         ) : null}
 
-        <section className="space-y-2" aria-labelledby={`${headingId}-candidates`}>
-          <h3 id={`${headingId}-candidates`} className="text-sm font-medium text-muted-foreground">
-            {t("review.candidates")}
-          </h3>
-          {candidates === undefined ? (
-            <p className="text-xs text-muted-foreground">{t("review.loading")}</p>
-          ) : candidates.length === 0 ? (
+        {db ? (
+          <div className="flex flex-wrap gap-1" role="group" aria-label={t("review.title")}>
+            {VIEWS.map((section) => (
+              <Button
+                key={section}
+                aria-pressed={view === section}
+                variant={view === section ? "default" : "outline"}
+                size="sm"
+                className={TOUCH_BUTTON}
+                onClick={() => navigate(section, [])}
+              >
+                {t(`review.${section}`)}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        {db && !result ? (
+          <p className="text-xs text-muted-foreground">{t("review.loading")}</p>
+        ) : null}
+        {page?.view === "candidates" ? (
+          page.rows.length === 0 ? (
             <div className="space-y-2" data-testid="zhihu-review-empty">
               <p className="text-xs text-muted-foreground">{t("review.empty")}</p>
               <Button
@@ -163,7 +298,7 @@ export function ReviewModal({ onClose }: PluginModalProps) {
             </div>
           ) : (
             <ul className="divide-y">
-              {candidates.map((topic) => (
+              {page.rows.map((topic) => (
                 <li
                   key={topic.id}
                   className="flex flex-col gap-2 py-2 sm:flex-row sm:items-start sm:justify-between"
@@ -192,58 +327,46 @@ export function ReviewModal({ onClose }: PluginModalProps) {
                 </li>
               ))}
             </ul>
-          )}
-        </section>
+          )
+        ) : null}
 
-        <section className="space-y-2" aria-labelledby={`${headingId}-research`}>
-          <h3 id={`${headingId}-research`} className="text-sm font-medium text-muted-foreground">
-            {t("review.research")}
-          </h3>
-          {research === undefined ? (
-            <p className="text-xs text-muted-foreground">{t("review.loading")}</p>
-          ) : "rows" in research && research.rows.length > 0 ? (
+        {db && page?.view === "research" ? (
+          page.rows.length ? (
             <ul className="divide-y" data-testid="zhihu-review-research">
-              {research.rows.map((note) => (
-                <li key={note.id} className="space-y-0.5 py-2 text-xs">
-                  <p className="text-muted-foreground">
-                    {note.kind}
-                    {note.topicId && topicsById.get(note.topicId)
-                      ? ` · ${topicsById.get(note.topicId)?.title}`
-                      : ""}
-                  </p>
-                  <p className="break-words whitespace-pre-wrap">{note.content}</p>
-                  {note.sourceUrl ? (
-                    <a
-                      href={note.sourceUrl}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="inline-flex min-h-9 items-center gap-1 break-all text-muted-foreground underline-offset-4 focus-visible:underline focus-visible:outline-none sm:min-h-0 [@media(hover:hover)]:hover:underline"
+              {page.rows.map((note) => {
+                const open = expanded.has(note.id)
+                const bodyId = `${headingId}-note-${note.id}`
+                const kind = note.topicTitle ? `${note.kind} · ${note.topicTitle}` : note.kind
+                return (
+                  <li key={note.id} className="space-y-2 py-2 text-xs">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={cn(TOUCH_BUTTON, "max-w-full")}
+                      aria-expanded={open}
+                      aria-controls={bodyId}
+                      aria-label={t(open ? "review.hideNote" : "review.showNote", { kind })}
+                      onClick={() => toggle(note.id)}
                     >
-                      <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
-                      {t("review.researchSource")}: {note.sourceUrl}
-                    </a>
-                  ) : null}
-                </li>
-              ))}
+                      {open ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
+                      <span className="truncate">{kind}</span>
+                    </Button>
+                    {open ? <Body db={db} view="research" id={note.id} bodyId={bodyId} /> : null}
+                  </li>
+                )
+              })}
             </ul>
           ) : (
             <p className="text-xs text-muted-foreground">{t("review.researchEmpty")}</p>
-          )}
-        </section>
+          )
+        ) : null}
 
-        <section className="space-y-2" aria-labelledby={`${headingId}-drafts`}>
-          <h3 id={`${headingId}-drafts`} className="text-sm font-medium text-muted-foreground">
-            {t("review.drafts")}
-          </h3>
-          {drafts === undefined ? (
-            <p className="text-xs text-muted-foreground">{t("review.loading")}</p>
-          ) : "rows" in drafts && drafts.rows.length > 0 ? (
+        {db && page?.view === "drafts" ? (
+          page.rows.length ? (
             <ul className="divide-y">
-              {drafts.rows.map((draft) => {
-                const open = openDrafts.has(draft.id)
-                const sessionId = draft.topicId
-                  ? topicsById.get(draft.topicId)?.sessionId
-                  : undefined
+              {page.rows.map((draft) => {
+                const open = expanded.has(draft.id)
+                const { sessionId } = draft
                 const bodyId = `${headingId}-draft-${draft.id}`
                 return (
                   <li key={draft.id} className="space-y-2 py-2" data-testid="zhihu-review-draft">
@@ -258,7 +381,7 @@ export function ReviewModal({ onClose }: PluginModalProps) {
                         aria-label={t(open ? "review.draftHideAria" : "review.draftShowAria", {
                           title: draft.title,
                         })}
-                        onClick={() => toggleDraft(draft.id)}
+                        onClick={() => toggle(draft.id)}
                       >
                         {open ? (
                           <ChevronDownIcon aria-hidden className="size-3.5" />
@@ -273,7 +396,7 @@ export function ReviewModal({ onClose }: PluginModalProps) {
                         className={TOUCH_BUTTON}
                         disabled={!host}
                         aria-label={t("review.draftCopyAria", { title: draft.title })}
-                        onClick={() => void onCopy(draft)}
+                        onClick={() => void onCopy(draft.id)}
                       >
                         <CopyIcon aria-hidden className="size-3.5" />
                         {t("review.draftCopy")}
@@ -291,23 +414,40 @@ export function ReviewModal({ onClose }: PluginModalProps) {
                         </Button>
                       ) : null}
                     </div>
-                    {open ? (
-                      <pre
-                        id={bodyId}
-                        className="max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs break-words whitespace-pre-wrap"
-                        data-testid="zhihu-review-draft-body"
-                      >
-                        {draft.markdownBody}
-                      </pre>
-                    ) : null}
+                    {open ? <Body db={db} view="drafts" id={draft.id} bodyId={bodyId} /> : null}
                   </li>
                 )
               })}
             </ul>
           ) : (
             <p className="text-xs text-muted-foreground">{t("review.draftsEmpty")}</p>
-          )}
-        </section>
+          )
+        ) : null}
+        {next || history.length ? (
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className={TOUCH_BUTTON}
+              disabled={!history.length}
+              onClick={() => navigate(view, history.slice(0, -1))}
+            >
+              {t("review.previous")}
+            </Button>
+            <span aria-live="polite" className="text-xs text-muted-foreground">
+              {t("review.page", { page: history.length + 1 })}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className={TOUCH_BUTTON}
+              disabled={!next}
+              onClick={() => next && navigate(view, [...history, next])}
+            >
+              {t("review.next")}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   )

@@ -1,21 +1,3 @@
-/**
- * "知乎选题候选" front-stage workflow template.
- *
- * The automated front half of the pipeline (热点 → 选题候选). A clean DAG:
- *   trigger.cron (daily) → action.mcp.invokeTool (zget hot) → ai.prompt (cluster
- *   + score → candidate JSON) → save-topics (custom node → topics table).
- *
- * It deliberately ENDS at the topics table — the 选题 human gate happens in the
- * review panel, and the 调研→写作→配图→终稿 stages run interactively (in-workflow
- * HITL pause/resume is incomplete; see the design notes).
- *
- * The hot-list step runs `zget hot --format json` through the built-in
- * `action.system.terminal` node (real shell, desktop-only) rather than an MCP
- * tool — a built-in plugin can't ship a spawnable zget MCP wrapper. The user
- * fills provider/model/apiKey on the Rank node for a real ranking call (it
- * stubs without credentials).
- */
-
 import { defineWorkflowTemplate } from "@cognia/plugin-sdk"
 import type {
   PluginWorkflowTemplateDef,
@@ -39,12 +21,12 @@ const NODES: PluginWorkflowTemplateNode[] = [
     typeVersion: 1,
     position: { x: 0, y: -130 },
     data: {
-      label: "Setup",
+      label: "运行前检查",
       params: {
         text:
-          "运行前：① 本机 `npm i -g zget-cli` 且 `zget login`（热榜步骤用终端节点跑 zget，桌面端 Tauri 限定）；" +
-          "② 在「设置 → AI」里配好模型路由（Rank 节点用 routed 模式走应用已配置的 provider，无需在节点上填 key）。" +
-          "每天 09:00 自动跑（终端节点为无人值守模式，不会弹确认框），也可在编辑器点 Run 手动跑。",
+          "这是手动草稿，工作流和每日 09:00 触发器均未启用，当前没有下次运行。\n" +
+          "先在桌面端安装 zget-cli 并执行 zget login，在「设置 → AI」配置模型路由，再手动运行并核对终端命令。\n" +
+          "终端命令属于高风险操作，默认策略会阻止未经审批的自动运行。若需定时执行，请在命令前添加审批步骤，安排人员响应，检查时区，再启用触发器和工作流。",
       },
     },
   },
@@ -53,7 +35,7 @@ const NODES: PluginWorkflowTemplateNode[] = [
     type: "trigger.cron",
     typeVersion: 1,
     position: { x: 0, y: 0 },
-    data: { label: "每日 09:00", params: { cron: "0 9 * * *" } },
+    data: { label: "每日 09:00（初始未启用）", params: { cron: "0 9 * * *" } },
   },
   {
     id: "scan",
@@ -115,9 +97,9 @@ const EDGES: PluginWorkflowTemplateEdge[] = [
 
 export const TOPIC_DISCOVERY_TEMPLATE = defineWorkflowTemplate({
   id: "zhihu-topic-discovery",
-  name: "知乎选题候选（每日热点）",
+  name: "知乎选题候选（手动草稿）",
   description:
-    "每天抓知乎热榜 → 聚类打分 → 把候选选题写入流水线数据库，供审阅面板做选题确认。前段自动化，选题/写作走人工 + 团队对话。",
+    "桌面端手动采集热榜、打分并保存选题。每日 09:00 触发器初始关闭，默认策略会阻止未经审批的终端命令自动运行。",
   category: "automation",
   icon: "Newspaper",
   complexity: "intermediate",

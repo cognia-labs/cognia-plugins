@@ -2,7 +2,7 @@
   "id": "zhihu-content-pipeline",
   "name": "Zhihu Content Pipeline",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "A Zhihu content-creation kit: five role characters (scout / editor / researcher / writer / polisher), six Zhihu writing and research skills, MCP presets for Exa, Fetch, Sequential Thinking and a CloakBrowser stealth browser, and the external zget CLI (run by the roles and the topic workflow) for Zhihu hot lists. Find hot topics, research, and draft a high-vote answer; drafts stay in the plugin's local store — nothing is posted to Zhihu.",
   "descriptionKey": "manifest.description",
@@ -38,7 +38,7 @@
     "session:write": "Starts a Writer-character chat session seeded with the selected topic when you pick one in the /zhihu review panel.",
     "agent:control": "Contributes the five Zhihu role characters, six inline playbook skills, and four MCP server presets.",
     "agent:dispatch": "Contributes the 知乎写作小组 agent-team template (research → write → polish).",
-    "extension:workflow": "Contributes the save-topics workflow node and the 知乎选题候选 daily workflow template.",
+    "extension:workflow": "Contributes the save-topics workflow node and the 知乎选题候选 manual workflow draft with an optional daily trigger.",
     "extension:ui": "Opens the /zhihu topic-review modal and links to Workflows from it.",
     "commands:write": "Provides the /zhihu slash command.",
     "session:read": "Reopens the Writer session a saved draft came from when you choose “Open writing session” in the /zhihu review panel.",
@@ -89,15 +89,19 @@
     "tables": [
       {
         "name": "topics",
-        "schema": "&id, status, createdAt"
+        "schema": "&id, status, createdAt, sessionId, [status+createdAt+id]"
+      },
+      {
+        "name": "writerSessions",
+        "schema": "&id, sessionId"
       },
       {
         "name": "research",
-        "schema": "&id, topicId, createdAt"
+        "schema": "&id, topicId, createdAt, [createdAt+id+kind], [id+topicId]"
       },
       {
         "name": "drafts",
-        "schema": "&id, topicId, status, createdAt"
+        "schema": "&id, topicId, status, createdAt, [createdAt+id+title], [id+topicId]"
       }
     ]
   },
@@ -168,7 +172,7 @@
     "browser": {
       "availability": "degraded",
       "entrypoint": "src/index.ts",
-      "reason": "Characters, skills, MCP presets, and the review modal load in the browser, but the daily topic workflow's terminal node (zget) and MCP server spawning need the Tauri desktop shell."
+      "reason": "Characters, skills, MCP presets, and the review modal load in the browser, but the topic workflow's terminal node (zget) and MCP server spawning need the Tauri desktop shell."
     },
     "tauri": {
       "availability": "supported",
@@ -202,7 +206,7 @@
         "review.title": "Zhihu Pipeline — Review",
         "review.candidates": "Candidate topics",
         "review.drafts": "Saved drafts",
-        "review.empty": "No candidate topics yet. In Workflows, create a workflow from the “知乎选题候选” template and run it — its last step saves candidates here.",
+        "review.empty": "Create a manual draft from “知乎选题候选” in Workflows on desktop. Install zget-cli, run zget login, set up model routing, and run the draft manually. The daily trigger starts disabled. The default policy blocks automatic terminal commands without approval.",
         "review.draftsEmpty": "No drafts saved yet.",
         "review.startWriting": "Start writing",
         "review.startWritingAria": "Start writing for: {title}",
@@ -211,7 +215,17 @@
         "review.subtitle": "Pick a candidate topic to start a Writer session, and reuse what the crew has saved.",
         "review.openWorkflows": "Open Workflows",
         "review.startFailed": "The writing session could not start: {message}",
+        "review.topicGone": "This topic has been removed.",
+        "review.draftGone": "This draft has been removed.",
+        "review.researchGone": "This research note has been removed.",
+        "review.linkFailed": "Writer session {sessionId} was created. Linking the topic failed. {message}",
+        "review.linkRetry": "Retry linking the existing session",
         "review.research": "Research notes",
+        "review.previous": "Previous page",
+        "review.next": "Next page",
+        "review.page": "Page {page}",
+        "review.showNote": "Show note {kind}",
+        "review.hideNote": "Hide note {kind}",
         "review.researchEmpty": "No research notes saved yet — the Researcher role saves them while it works.",
         "review.researchSource": "Source",
         "review.draftCopy": "Copy",
@@ -236,7 +250,7 @@
         "review.title": "知乎流水线 — 审阅",
         "review.candidates": "候选选题",
         "review.drafts": "已存草稿",
-        "review.empty": "还没有候选选题。请在「工作流」中用「知乎选题候选」模板创建一个工作流并运行——它的最后一步会把候选选题存到这里。",
+        "review.empty": "请在桌面端「工作流」中用「知乎选题候选」模板创建手动草稿。安装 zget-cli 并执行 zget login，配置模型路由后手动运行。每日触发器初始关闭，默认策略会阻止未经审批的终端命令自动运行。",
         "review.draftsEmpty": "还没有草稿。",
         "review.startWriting": "开始写作",
         "review.startWritingAria": "开始写作：{title}",
@@ -245,7 +259,17 @@
         "review.subtitle": "选一个候选选题开启写手会话，并复用小组已保存的成果。",
         "review.openWorkflows": "打开工作流",
         "review.startFailed": "无法开启写作会话：{message}",
+        "review.topicGone": "该选题已被删除。",
+        "review.draftGone": "该草稿已被删除。",
+        "review.researchGone": "该调研笔记已被删除。",
+        "review.linkFailed": "写作会话 {sessionId} 已创建，未能关联选题。{message}",
+        "review.linkRetry": "重试关联已有会话",
         "review.research": "调研笔记",
+        "review.previous": "上一页",
+        "review.next": "下一页",
+        "review.page": "第 {page} 页",
+        "review.showNote": "展开笔记「{kind}」",
+        "review.hideNote": "收起笔记「{kind}」",
         "review.researchEmpty": "还没有调研笔记——调研员角色工作时会保存。",
         "review.researchSource": "来源",
         "review.draftCopy": "复制",

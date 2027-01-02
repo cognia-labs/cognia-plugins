@@ -1,12 +1,17 @@
 import {
   parseCandidates,
+  REVIEW_PAGE_SIZE,
   buildTopicRow,
   genId,
   createPipelineDb,
+  MissingReviewItemError,
   TABLES,
   type TopicRow,
   type DraftRow,
 } from "./tables"
+import Dexie from "dexie"
+import "fake-indexeddb/auto"
+import { pipelineStore } from "./fake-dexie.test-helpers"
 import type { PluginDexieAPI } from "@cognia/plugin-sdk"
 describe("parseCandidates", () => {
   it("parses a raw JSON array", () => {
@@ -168,4 +173,122 @@ describe("createPipelineDb", () => {
     const drafts = await createPipelineDb(fakeDexie({ drafts: seed }).dexie).listDrafts()
     expect(drafts.map((d) => d.id)).toEqual(["2", "1"])
   })
+})
+
+describe("review indexes", () => {
+  it.each([
+    ["getDraft", "draft"],
+    ["getResearch", "research"],
+  ] as const)("reports a missing %s row with its item kind", async (read, kind) => {
+    const { db, dexie } = pipelineStore()
+    try {
+      const pending = createPipelineDb(dexie)[read]("deleted")
+      await expect(pending).rejects.toMatchObject({ kind })
+      await expect(pending).rejects.toBeInstanceOf(MissingReviewItemError)
+    } finally {
+      await db.delete()
+    }
+  })
+
+  it("upgrades existing rows, filters before limiting, and pages through ties without duplicates", async () => {
+    const original = new Dexie(`existing-${crypto.randomUUID()}`, { indexedDB, IDBKeyRange })
+    original.version(1).stores({
+      topics: "&id, status, createdAt",
+      research: "&id, topicId, createdAt",
+      drafts: "&id, topicId, status, createdAt",
+    })
+    const ids = Array.from({ length: 27 }, (_, i) => String(i).padStart(2, "0"))
+    await original
+      .table("topics")
+      .bulkPut([
+        ...ids.map((id) => ({ id, title: id, status: "candidate", createdAt: 1 })),
+        ...ids.map((id) => ({ id: `done-${id}`, status: "done", createdAt: 10 })),
+      ])
+    await original.table("drafts").bulkPut(
+      ids.map((id) => ({
+        id,
+        title: `draft-${id}`,
+        markdownBody: `private-${id}`,
+        createdAt: 1,
+      }))
+    )
+    original.close()
+    const { db, dexie } = pipelineStore(original.name)
+    try {
+      const pipeline = createPipelineDb(dexie)
+      for (const view of ["candidates", "drafts"] as const) {
+        const first = await pipeline.reviewPage(view)
+        expect(first.rows).toHaveLength(REVIEW_PAGE_SIZE)
+        expect(first.rows[0].id).toBe("26")
+        expect(first.next).toBeDefined()
+        const second = await pipeline.reviewPage(view, first.next)
+        expect([...first.rows, ...second.rows].map((row) => row.id)).toEqual([...ids].reverse())
+        expect(second.next).toBeUndefined()
+        expect(JSON.stringify(first)).not.toContain("private-")
+      }
+      expect((await pipeline.getDraft("01")).markdownBody).toBe("private-01")
+    } finally {
+      await db.delete()
+    }
+  })
+
+  it("loads only summary keys for notes and drafts and reads a body only on demand", async () => {
+    const { db, dexie } = pipelineStore()
+    try {
+      const pipeline = createPipelineDb(dexie)
+      const [topic] = await pipeline.saveTopics([{ title: "Target" }], "test")
+      await pipeline.setTopicStatus(topic.id, "selected", "s-topic")
+      const note = await pipeline.saveResearch({ kind: "fact", topicId: topic.id, content: "body" })
+      const draft = await pipeline.saveDraft({
+        title: "A",
+        topicId: topic.id,
+        images: [],
+        markdownBody: "draft",
+      })
+      const read = jest.fn()
+      db.table("drafts").hook("reading", (row) => {
+        read()
+        return row
+      })
+      db.table("research").hook("reading", (row) => {
+        read()
+        return row
+      })
+      expect((await pipeline.reviewPage("drafts")).rows).toEqual([
+        expect.objectContaining({ id: draft.id, title: "A", sessionId: "s-topic" }),
+      ])
+      expect((await pipeline.reviewPage("research")).rows).toEqual([
+        expect.objectContaining({ id: note.id, kind: "fact", topicTitle: "Target" }),
+      ])
+      expect(read).not.toHaveBeenCalled()
+      expect((await pipeline.getResearch(note.id)).content).toBe("body")
+      expect((await pipeline.getDraft(draft.id)).markdownBody).toBe("draft")
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally {
+      await db.delete()
+    }
+  })
+})
+
+it("links an open writer in both directions if its session receipt cannot be saved", async () => {
+  const { db, dexie } = pipelineStore()
+  const api = createPipelineDb(dexie)
+  const [topic] = await api.saveTopics([{ title: "Topic" }], "test")
+  const fail = () => {
+    throw new Error("receipt failed")
+  }
+  const table = db.table(TABLES.writerSessions)
+  table.hook("creating", fail)
+  try {
+    await expect(api.rememberWriter(topic.id, "writer")).rejects.toThrow("receipt failed")
+    table.hook("creating").unsubscribe(fail)
+    const topicId = await api.writerTopic("writer")
+    expect(topicId).toBe(topic.id)
+    await api.saveDraft({ topicId, title: "Draft", markdownBody: "body", images: [] })
+    expect((await api.reviewPage("drafts")).rows[0]).toMatchObject({ sessionId: "writer" })
+    await api.rememberWriter(topic.id, "writer")
+    expect(await createPipelineDb(dexie).writerTopic("writer")).toBe(topic.id)
+  } finally {
+    await db.delete()
+  }
 })

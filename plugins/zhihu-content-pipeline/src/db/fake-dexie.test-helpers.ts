@@ -3,6 +3,25 @@
  * `createPipelineDb` makes. Rows are keyed by `id`, like the manifest schemas.
  */
 import type { PluginDexieAPI } from "@cognia/plugin-sdk"
+import Dexie from "dexie"
+import manifest from "../../plugin.json"
+
+export function pipelineStore(name = `pipeline-${crypto.randomUUID()}`) {
+  const db = new Dexie(name, { indexedDB, IDBKeyRange })
+  db.version(1).stores({
+    topics: "&id, status, createdAt",
+    research: "&id, topicId, createdAt",
+    drafts: "&id, topicId, status, createdAt",
+  })
+  db.version(2).stores(
+    Object.fromEntries(manifest.dexie.tables.map(({ name, schema }) => [name, schema]))
+  )
+  const dexie: PluginDexieAPI = {
+    table: (name) => db.table(name),
+    rawDb: () => db,
+  }
+  return { db, dexie }
+}
 
 /** A stored row. Seeds are typed rows (`TopicRow`, …); reads come back loosely typed. */
 type Row = Record<string, unknown> & { id: string }

@@ -1,6 +1,8 @@
+import "fake-indexeddb/auto"
 import { buildWritingSeed, startWritingForTopic } from "./start-writing"
 import { zhihuRoleCharacterId } from "../characters/pack"
-import type { TopicRow } from "../db/tables"
+import { pipelineStore } from "../db/fake-dexie.test-helpers"
+import { createPipelineDb, type TopicRow } from "../db/tables"
 
 const topic: TopicRow = {
   id: "topic_1",
@@ -17,13 +19,14 @@ describe("buildWritingSeed", () => {
   it("includes the title, reason, and url, and asks for the 4-step start", () => {
     const seed = buildWritingSeed(topic)
     expect(seed).toContain(topic.title)
+    expect(seed).toContain(topic.id)
     expect(seed).toContain(topic.reason!)
     expect(seed).toContain(topic.url!)
     expect(seed).toContain("问题拆解")
   })
 
   it("omits reason/url lines when absent", () => {
-    const seed = buildWritingSeed({ title: "T" })
+    const seed = buildWritingSeed({ id: "topic_2", title: "T" })
     expect(seed).toContain("T")
     expect(seed).not.toContain("相关链接")
     expect(seed).not.toContain("角度/为什么值得写")
@@ -31,6 +34,10 @@ describe("buildWritingSeed", () => {
 })
 
 describe("startWritingForTopic", () => {
+  const topicDb = {
+    getTopic: async () => topic,
+    rememberWriter: async () => undefined,
+  }
   const sessionTitle = (title: string) => `Zhihu writing: ${title}`
 
   it("opens a Writer-character session seeded with the topic, then marks it selected", async () => {
@@ -39,7 +46,8 @@ describe("startWritingForTopic", () => {
 
     const id = await startWritingForTopic(topic, {
       startSeededSession,
-      markTopicStatus,
+      db: { ...topicDb, setTopicStatus: markTopicStatus },
+      switchSession: jest.fn(),
       sessionTitle,
     })
 
@@ -60,9 +68,13 @@ describe("startWritingForTopic", () => {
         order.push("session")
         return { sessionId: "sess_1" }
       }),
-      markTopicStatus: jest.fn(async () => {
-        order.push("status")
-      }),
+      db: {
+        ...topicDb,
+        setTopicStatus: jest.fn(async () => {
+          order.push("status")
+        }),
+      },
+      switchSession: jest.fn(),
       sessionTitle,
     })
     expect(order).toEqual(["session", "status"])
@@ -75,10 +87,69 @@ describe("startWritingForTopic", () => {
         startSeededSession: jest.fn(async () => {
           throw new Error("no chat runtime")
         }),
-        markTopicStatus,
+        db: { ...topicDb, setTopicStatus: markTopicStatus },
+        switchSession: jest.fn(),
         sessionTitle,
       })
     ).rejects.toThrow("no chat runtime")
     expect(markTopicStatus).not.toHaveBeenCalled()
+  })
+})
+
+describe("Writer session recovery", () => {
+  let store: ReturnType<typeof pipelineStore>
+  const startSeededSession = jest.fn(async () => ({ sessionId: "session-linked" }))
+  const switchSession = jest.fn(async (_sessionId: string) => undefined)
+  const deps = () => ({
+    db: createPipelineDb(store.dexie),
+    startSeededSession,
+    switchSession,
+    sessionTitle: (title: string) => title,
+  })
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    store = pipelineStore()
+    await store.db.table("topics").put(topic)
+  })
+  afterEach(async () => store.db.delete())
+
+  it("repairs a failed topic update across a restart without opening another session", async () => {
+    const first = deps()
+    jest.spyOn(first.db, "setTopicStatus").mockRejectedValue(new Error("write failed"))
+    await expect(startWritingForTopic(topic, first)).rejects.toMatchObject({
+      sessionId: "session-linked",
+    })
+    store.db.close()
+    store = pipelineStore(store.db.name)
+    await expect(startWritingForTopic(topic, deps())).resolves.toBe("session-linked")
+    expect(startSeededSession).toHaveBeenCalledTimes(1)
+    expect(switchSession).toHaveBeenCalledWith("session-linked")
+    expect(await store.db.table("topics").get(topic.id)).toMatchObject({
+      sessionId: "session-linked",
+      status: "selected",
+    })
+  })
+
+  it("coalesces concurrent starts for the same topic", async () => {
+    const shared = deps()
+    await Promise.all([startWritingForTopic(topic, shared), startWritingForTopic(topic, shared)])
+    expect(startSeededSession).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not create a session for a topic removed before the click", async () => {
+    await store.db.table("topics").delete(topic.id)
+    await expect(startWritingForTopic(topic, deps())).rejects.toThrow(/topic/i)
+    expect(startSeededSession).not.toHaveBeenCalled()
+  })
+
+  it("surfaces a deleted topic when the link updates zero rows and preserves the session", async () => {
+    startSeededSession.mockImplementationOnce(async () => {
+      await store.db.table("topics").delete(topic.id)
+      return { sessionId: "session-preserved" }
+    })
+    await expect(startWritingForTopic(topic, deps())).rejects.toMatchObject({
+      sessionId: "session-preserved",
+    })
+    expect(await store.db.table("topics").count()).toBe(0)
   })
 })

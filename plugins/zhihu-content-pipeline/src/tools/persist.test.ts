@@ -1,5 +1,7 @@
+import "fake-indexeddb/auto"
 import { makePersistTools } from "./persist"
 import { TABLES } from "../db/tables"
+import { pipelineStore } from "../db/fake-dexie.test-helpers"
 import type { PluginDexieAPI } from "@cognia/plugin-sdk"
 function fakeDexie() {
   const tables: Record<string, Record<string, jest.Mock>> = {
@@ -74,4 +76,34 @@ describe("makePersistTools", () => {
     const row = tables[TABLES.drafts].put.mock.calls[0][0]
     expect(row.images).toEqual([])
   })
+})
+
+it("uses the actual Writer session to associate same-title topics without asking the model for IDs", async () => {
+  const { db, dexie } = pipelineStore()
+  try {
+    await db.table("topics").bulkPut(
+      ["a", "b"].map((id) => ({
+        id,
+        title: "Same",
+        sessionId: `writer-${id}`,
+        status: "selected",
+        createdAt: 1,
+      }))
+    )
+    const [, saveDraft] = makePersistTools(dexie)
+    for (const id of ["b", "a"]) {
+      const saved = (await saveDraft.execute({ title: "Same", markdownBody: "body" }, {
+        sessionId: `writer-${id}`,
+      } as never)) as { id: string }
+      expect(await db.table("drafts").get(saved.id)).toMatchObject({ topicId: id })
+    }
+    await expect(
+      saveDraft.execute({ title: "Same", markdownBody: "body", topicId: "b" }, {
+        sessionId: "writer-a",
+      } as never)
+    ).rejects.toThrow(/topicId/)
+    expect(await db.table("drafts").count()).toBe(2)
+  } finally {
+    await db.delete()
+  }
 })
