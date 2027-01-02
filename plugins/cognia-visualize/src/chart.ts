@@ -1,4 +1,4 @@
-import type { VisualizationSpec } from "./model"
+import { proportionScale, type VisualizationSpec } from "./model"
 
 /**
  * Pure-string SVG chart builders shared by the artifact preview (which inlines
@@ -35,6 +35,8 @@ export interface ChartOptions {
   standalone?: boolean
   /** Phone-width layout (see {@link Frame}). */
   compact?: boolean
+  noShares?: string
+  columns?: Record<string, string>
 }
 
 /** Pick the wide or compact length for a truncation/spacing constant. */
@@ -68,13 +70,14 @@ function svgWrap(
   spec: VisualizationSpec,
   body: string,
   f: Frame,
-  opts: ChartOptions & { height?: number } = {}
+  opts: ChartOptions & { height?: number; description?: string } = {}
 ): string {
   const height = opts.height ?? f.height
   const colorStyle = opts.standalone ? ` style="color:#0f172a"` : ""
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f.width} ${height}" ` +
-    `role="img" aria-label="${escapeXml(spec.accessibility.summary)}"${colorStyle}>` +
+    `role="img" aria-label="${escapeXml(spec.accessibility.summary)}"${colorStyle}` +
+    (opts.description ? ` aria-description="${escapeXml(opts.description)}">` : ">") +
     `<title>${escapeXml(spec.title)}</title>${body}</svg>`
   )
 }
@@ -245,13 +248,20 @@ function scatterSvg(spec: VisualizationSpec, f: Frame, opts: ChartOptions): stri
 // Pie / donut — proportional arcs + legend.
 // ---------------------------------------------------------------------------
 
+function unavailableShares(spec: VisualizationSpec, f: Frame, opts: ChartOptions): string {
+  const description = opts.noShares ?? "No calculable proportions"
+  return svgWrap(spec, text(f.width / 2, 80, description, { anchor: "middle" }), f, {
+    ...opts,
+    height: 160,
+    description,
+  })
+}
+
 function pieSvg(spec: VisualizationSpec, donut: boolean, f: Frame, opts: ChartOptions): string {
-  const slices = spec.data.map((d) => Math.max(0, d.value))
-  let total = slices.reduce((a, b) => a + b, 0)
-  if (total <= 0) {
-    slices.fill(1)
-    total = slices.length
-  }
+  const scale = proportionScale(spec.data)
+  if (!scale) return unavailableShares(spec, f, opts)
+  const slices = spec.data.map((d) => d.value / scale)
+  const total = slices.reduce((a, b) => a + b, 0)
   // Wide: pie left, legend right. Compact: pie on top, legend below it.
   const cx = f.compact ? f.width / 2 : 190
   const cy = f.compact ? 140 : 200
@@ -272,9 +282,9 @@ function pieSvg(spec: VisualizationSpec, donut: boolean, f: Frame, opts: ChartOp
       body += donut
         ? `<circle cx="${cx}" cy="${cy}" r="${(r + inner) / 2}" fill="none" stroke="${c}" stroke-width="${r - inner}"/>`
         : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${c}"/>`
-    } else if (donut) {
+    } else if (sweep > 0 && donut) {
       body += `<path d="M${point(angle, inner)} L${point(angle, r)} A${r},${r} 0 ${large} 1 ${point(a1, r)} L${point(a1, inner)} A${inner},${inner} 0 ${large} 0 ${point(angle, inner)} Z" fill="${c}"/>`
-    } else {
+    } else if (sweep > 0) {
       body += `<path d="M${cx},${cy} L${point(angle, r)} A${r},${r} 0 ${large} 1 ${point(a1, r)} Z" fill="${c}"/>`
     }
     angle = a1
@@ -287,7 +297,7 @@ function pieSvg(spec: VisualizationSpec, donut: boolean, f: Frame, opts: ChartOp
         `${truncate(d.label, pick(f, 20, 16))} — ${fmt(d.value)}${spec.unit ?? ""} (${Math.round((slices[i] / total) * 100)}%)`
       )
   })
-  const height = f.compact ? Math.max(f.height, legendTop + spec.data.length * 24) : f.height
+  const height = Math.max(f.height, legendTop + spec.data.length * 24)
   return svgWrap(spec, body, f, { ...opts, height })
 }
 
@@ -489,7 +499,11 @@ function heatmapSvg(spec: VisualizationSpec, f: Frame, opts: ChartOptions): stri
 // ---------------------------------------------------------------------------
 
 function treemapSvg(spec: VisualizationSpec, f: Frame, opts: ChartOptions): string {
-  const total = spec.data.reduce((a, d) => a + Math.max(0, d.value), 0) || spec.data.length || 1
+  const scale = proportionScale(spec.data)
+  if (!scale) return unavailableShares(spec, f, opts)
+  const remaining = new Float64Array(spec.data.length + 1)
+  for (let i = spec.data.length - 1; i >= 0; i--)
+    remaining[i] = remaining[i + 1] + spec.data[i].value / scale
   let body = ""
   let x = 8
   let y = 32
@@ -497,14 +511,14 @@ function treemapSvg(spec: VisualizationSpec, f: Frame, opts: ChartOptions): stri
   let h = f.height - 48
   let horizontal = true
   spec.data.forEach((d, i) => {
-    const share = Math.max(0.02, Math.max(0, d.value) / total)
-    const isLast = i === spec.data.length - 1
-    const slice = isLast ? (horizontal ? w : h) : (horizontal ? w : h) * share
+    const weight = d.value / scale
+    if (!weight) return
+    const slice = (horizontal ? w : h) * (weight / remaining[i])
     const rw = horizontal ? slice : w
     const rh = horizontal ? h : slice
     body +=
-      `<rect x="${x}" y="${y}" width="${Math.max(2, rw - 4)}" height="${Math.max(2, rh - 4)}" rx="6" fill="${escapeXml(color(spec, i))}" opacity="0.9"/>` +
-      (rw > 88 && rh > 30
+      `<rect x="${x}" y="${y}" width="${rw}" height="${rh}" fill="${escapeXml(color(spec, i))}" opacity="0.9"/>` +
+      (rw > 88 && rh > 48
         ? text(x + 10, y + 22, truncate(d.label, Math.floor((rw - 20) / 7)), { weight: 600 }) +
           text(x + 10, y + 40, `${fmt(d.value)}${spec.unit ?? ""}`, { size: 11, opacity: 0.85 })
         : "")
@@ -661,16 +675,48 @@ export function visualizationColumns(spec: VisualizationSpec): VisualizationColu
 // ---------------------------------------------------------------------------
 
 function tableSvg(spec: VisualizationSpec, f: Frame, opts: ChartOptions): string {
-  let body = ""
-  spec.data.slice(0, 20).forEach((d, i) => {
-    const y = 44 + i * 18
-    if (i % 2 === 0)
-      body += `<rect x="4" y="${y - 13}" width="${f.width - 8}" height="18" fill="currentColor" opacity="0.04"/>`
-    body +=
-      text(12, y, truncate(d.label, pick(f, 40, 24))) +
-      text(f.width - 12, y, `${fmt(d.value)}${spec.unit ?? ""}`, { anchor: "end", weight: 600 })
+  const columns = visualizationColumns(spec)
+  const header = columns.map((key) => opts.columns?.[key] ?? key)
+  const cellText = (datum: VisualizationSpec["data"][number], key: VisualizationColumn) =>
+    key === "value" ? `${datum.value}${spec.unit ?? ""}` : String(datum[key] ?? "")
+  if (f.compact) {
+    let body = ""
+    let y = 22
+    for (const row of spec.data) {
+      columns.forEach((key, index) => {
+        const line = Array.from(`${header[index]}  ${cellText(row, key)}`)
+        for (let offset = 0; offset < line.length; offset += 28) {
+          body += text(12, y, line.slice(offset, offset + 28).join(""))
+          y += 18
+        }
+      })
+      y += 12
+    }
+    return svgWrap(spec, body, f, { ...opts, height: y })
+  }
+  const widths = header.map((name) => name.length)
+  for (const row of spec.data) {
+    columns.forEach((key, i) => {
+      widths[i] = Math.max(widths[i], cellText(row, key).length)
+    })
+  }
+  const left: number[] = []
+  let width = 12
+  for (const chars of widths) {
+    left.push(width)
+    width += chars * 12 + 24
+  }
+  width = Math.max(f.width, width)
+  let body = header.map((name, i) => text(left[i], 22, name, { weight: 600 })).join("")
+  spec.data.forEach((datum, index) => {
+    const y = 44 + index * 18
+    if (index % 2 === 0)
+      body += `<rect x="4" y="${y - 13}" width="${width - 8}" height="18" fill="currentColor" opacity="0.04"/>`
+    columns.forEach((key, i) => {
+      body += text(left[i], y, cellText(datum, key))
+    })
   })
-  return svgWrap(spec, body, f, { ...opts, height: 60 + spec.data.slice(0, 20).length * 18 })
+  return svgWrap(spec, body, { ...f, width }, { ...opts, height: 60 + spec.data.length * 18 })
 }
 
 // ---------------------------------------------------------------------------
@@ -679,7 +725,7 @@ function tableSvg(spec: VisualizationSpec, f: Frame, opts: ChartOptions): string
 
 export function buildChartSvg(spec: VisualizationSpec, options: ChartOptions = {}): string {
   const f = options.compact ? COMPACT : WIDE
-  const opts: ChartOptions = { standalone: options.standalone }
+  const opts = options
   switch (spec.profile) {
     case "line":
       return lineSvg(spec, false, f, opts)

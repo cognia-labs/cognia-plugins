@@ -175,3 +175,42 @@ it("keeps graph labels inside the frame: right column grows leftwards", () => {
   )
   expect(svg).toMatch(/<text x="586"[^>]*text-anchor="end"[^>]*>Right<\/text>/)
 })
+
+it.each([
+  [1, 1, 1],
+  [10, 10, 80],
+  [0.001, 0, 9.999],
+  [1e308, 1e308, 1e308],
+])("draws treemap areas proportional to %s, %s, %s without fabricating zero tiles", (...values) => {
+  const source = spec(
+    "treemap",
+    values.map((value, i) => ({ label: String(i), value }))
+  )
+  for (const compact of [true, false]) {
+    const svg = buildChartSvg(source, { compact })
+    const areas = [...svg.matchAll(/<rect [^>]*width="([^"]+)" height="([^"]+)"/g)].map(
+      ([, width, height]) => Number(width) * Number(height)
+    )
+    const weights = values.filter((value) => value > 0).map((value) => value / Math.max(...values))
+    expect(areas).toHaveLength(weights.length)
+    areas.forEach((area, i) =>
+      expect(area / areas.reduce((a, b) => a + b)).toBeCloseTo(
+        weights[i] / weights.reduce((a, b) => a + b),
+        9
+      )
+    )
+  }
+})
+
+it.each(["pie", "donut", "treemap"] as const)(
+  "shows no shares for a zero-total %s chart",
+  (profile) => {
+    const source = spec(profile, [
+      { label: "A", value: 0 },
+      { label: "B", value: 0 },
+    ])
+    const svg = buildChartSvg(source, { noShares: "No shares <available>" })
+    expect(svg).toContain("No shares &lt;available&gt;")
+    expect(svg).not.toMatch(/\d%|<path|<circle|<rect/)
+  }
+)

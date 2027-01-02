@@ -112,7 +112,7 @@ export function renderVisualization(spec: VisualizationSpec, t: PreviewTranslato
     // All user-visible strings inside the SVG markup are XML-escaped by
     // buildChartSvg; the numbers are formatted through fmt(). Both layouts
     // ship; a container query shows the compact one in a phone-width panel.
-    chart.innerHTML = buildResponsiveChartSvg(spec)
+    chart.innerHTML = buildResponsiveChartSvg(spec, { noShares: t("preview.noShares") })
   }
   figure.appendChild(chart)
 

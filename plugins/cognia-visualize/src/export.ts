@@ -6,6 +6,7 @@ export interface VisualizationExportLabels {
   columns: Record<string, string>
   dataHeading: string
   emptyReport: string
+  noShares?: string
 }
 
 function tableHtml(spec: VisualizationSpec, labels: VisualizationExportLabels): string {
@@ -39,8 +40,13 @@ const PAGE_STYLE =
   ".table-scroll{overflow-x:auto}.cviz-svg-compact{display:none}" +
   "@media (max-width:520px){body{padding:16px}.cviz-svg-wide{display:none}.cviz-svg-compact{display:block}}"
 
-export function exportVisualizationSvg(spec: VisualizationSpec): Uint8Array {
-  return new TextEncoder().encode(buildChartSvg(spec, { standalone: true }))
+export function exportVisualizationSvg(
+  spec: VisualizationSpec,
+  labels?: VisualizationExportLabels
+): Uint8Array {
+  return new TextEncoder().encode(
+    buildChartSvg(spec, { standalone: true, noShares: labels?.noShares, columns: labels?.columns })
+  )
 }
 
 export function exportVisualizationHtml(
@@ -51,7 +57,9 @@ export function exportVisualizationHtml(
   const body =
     `<h1>${escapeXml(spec.title)}</h1>` +
     `<p class="summary">${escapeXml(spec.accessibility.summary)}</p>` +
-    `<div class="chart">${buildResponsiveChartSvg(spec, { standalone: true })}</div>` +
+    (spec.profile === "table"
+      ? ""
+      : `<div class="chart">${buildResponsiveChartSvg(spec, { standalone: true, noShares: labels.noShares })}</div>`) +
     `<h2>${escapeXml(labels.dataHeading)}</h2>${tableHtml(spec, labels)}`
   return new TextEncoder().encode(
     `<!doctype html><html lang="${escapeXml(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeXml(spec.title)}</title><style>${PAGE_STYLE}</style><body><main>${body}</main></body></html>`
@@ -72,7 +80,9 @@ export function exportVisualizationReport(
       (spec) =>
         `<section class="viz"><h1>${escapeXml(spec.title)}</h1>` +
         `<p class="summary">${escapeXml(spec.accessibility.summary)}</p>` +
-        `<div class="chart">${buildResponsiveChartSvg(spec, { standalone: true })}</div>` +
+        (spec.profile === "table"
+          ? ""
+          : `<div class="chart">${buildResponsiveChartSvg(spec, { standalone: true, noShares: options.labels.noShares })}</div>`) +
         `<h2>${escapeXml(options.labels.dataHeading)}</h2>${tableHtml(spec, options.labels)}</section>`
     )
     .join("")

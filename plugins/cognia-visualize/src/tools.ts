@@ -1,5 +1,5 @@
 import { definePluginTool, type PluginToolRegistration } from "@cognia/plugin-sdk"
-import { VISUALIZATION_PROFILES, type VisualizationSpec } from "./model"
+import { VISUALIZATION_PROFILES } from "./model"
 import { createVisualizeRuntime, type VisualizePluginContext } from "./runtime"
 
 export const VISUALIZE_TOOL_NAMES = [
@@ -98,6 +98,7 @@ export function createVisualizeTools(ctx: VisualizePluginContext): PluginToolReg
           ...(args as Parameters<typeof runtime.create>[0]),
           sessionId: tc.sessionId,
           messageId: tc.messageId,
+          signal: tc.signal,
         }),
     }),
     definePluginTool({
@@ -156,15 +157,12 @@ export function createVisualizeTools(ctx: VisualizePluginContext): PluginToolReg
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.update(
-          args as {
-            artifactId: string
-            expectedVersion: number
-            spec: VisualizationSpec
-            changeDescription?: string
-          }
-        ),
+      execute: async (args, tc) =>
+        runtime.update({
+          ...(args as Parameters<typeof runtime.update>[0]),
+          agentAuthored: true,
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: VISUALIZE_TOOL_NAMES[5],
@@ -207,10 +205,11 @@ export function createVisualizeTools(ctx: VisualizePluginContext): PluginToolReg
         },
         timeoutMs: FILE_DIALOG_TIMEOUT_MS,
       },
-      execute: async (args) =>
-        runtime.export(
-          args as { artifactId: string; format: "svg" | "html" | "json"; suggestedName?: string }
-        ),
+      execute: async (args, tc) =>
+        runtime.export({
+          ...(args as Parameters<typeof runtime.export>[0]),
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: VISUALIZE_TOOL_NAMES[8],
@@ -244,7 +243,11 @@ export function createVisualizeTools(ctx: VisualizePluginContext): PluginToolReg
             ok: false as const,
             error: "No chat session to report on: pass sessionId when calling outside a session.",
           }
-        return runtime.exportReport({ sessionId, suggestedName: input.suggestedName })
+        return runtime.exportReport({
+          sessionId,
+          suggestedName: input.suggestedName,
+          signal: tc.signal,
+        })
       },
     }),
   ]

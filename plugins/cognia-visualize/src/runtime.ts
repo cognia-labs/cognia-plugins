@@ -48,6 +48,7 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
     columns: Object.fromEntries(VISUALIZATION_COLUMNS.map((key) => [key, t(`preview.col.${key}`)])),
     dataHeading: t("preview.data"),
     emptyReport: t("report.empty"),
+    noShares: t("preview.noShares"),
   })
   const listSpecs = (sessionId?: string) =>
     ctx.artifact
@@ -57,8 +58,11 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
   return {
     exportLabels,
     recommend: (intent: string) => ({ ok: true as const, ...recommendProfile(intent) }),
-    create: async (input: SpecInput & { sessionId?: string; messageId?: string }) => {
-      const { sessionId, messageId, ...specInput } = input
+    create: async (
+      input: SpecInput & { sessionId?: string; messageId?: string; signal?: AbortSignal }
+    ) => {
+      const { sessionId, messageId, signal, ...specInput } = input
+      signal?.throwIfAborted()
       const spec = buildSpec(specInput)
       const artifactId = await ctx.artifact.createArtifact({
         title: spec.title,
@@ -69,6 +73,7 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
         schemaVersion: VISUALIZATION_SCHEMA_VERSION,
         sessionId,
         messageId,
+        ...(signal && { signal }),
         metadata: {
           sourceOrigin: "tool",
           // Every artifact this runtime creates comes from an agent tool call.
@@ -105,20 +110,28 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
       expectedVersion: number
       spec: VisualizationSpec
       changeDescription?: string
+      agentAuthored?: boolean
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       read(input.artifactId)
       const spec = buildSpec(input.spec)
       const artifact = ctx.artifact.updateArtifact(input.artifactId, {
         title: spec.title,
         content: JSON.stringify(spec),
         expectedVersion: input.expectedVersion,
+        agentAuthored: input.agentAuthored,
         changeDescription: input.changeDescription ?? t("history.update"),
       })
-      ctx.artifact.openArtifact(input.artifactId)
+      const staged =
+        artifact.staged ??
+        (artifact.version === input.expectedVersion ? ("unchanged" as const) : ("applied" as const))
+      if (staged === "applied") ctx.artifact.openArtifact(input.artifactId)
       return {
         ok: true as const,
         artifactId: input.artifactId,
         version: artifact.version,
+        staged,
         findings: validateVisualization(spec),
       }
     },
@@ -136,7 +149,9 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
       artifactId: string
       format: "svg" | "html" | "json"
       suggestedName?: string
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const { spec } = read(input.artifactId)
       const findings = validateVisualization(spec)
       if (findings.some((finding) => finding.severity === "error"))
@@ -148,7 +163,7 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
         }
       const bytes =
         input.format === "svg"
-          ? exportVisualizationSvg(spec)
+          ? exportVisualizationSvg(spec, exportLabels())
           : input.format === "html"
             ? exportVisualizationHtml(
                 spec,
@@ -161,6 +176,7 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
         input.format,
         "visualization"
       )
+      input.signal?.throwIfAborted()
       const outcome = await ctx.files.save({
         suggestedName: filename,
         mimeType: EXPORT_MIME[input.format],
@@ -179,7 +195,12 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
      * Going through the pipeline keeps the export hooks and the Digital Twin
      * provenance disclosure a session export must carry.
      */
-    exportReport: async (input: { sessionId: string; suggestedName?: string }) => {
+    exportReport: async (input: {
+      sessionId: string
+      suggestedName?: string
+      signal?: AbortSignal
+    }) => {
+      input.signal?.throwIfAborted()
       if (listSpecs(input.sessionId).length === 0)
         return {
           ok: false as const,
@@ -191,6 +212,7 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
         // Our own registered exporter id; the host resolves it for this plugin.
         format: VISUALIZATION_REPORT_FORMAT,
       })
+      input.signal?.throwIfAborted()
       if (!result.success || !result.blob)
         return {
           ok: false as const,
@@ -203,6 +225,7 @@ export function createVisualizeRuntime(ctx: VisualizePluginContext) {
         "html",
         "visualization-report"
       )
+      input.signal?.throwIfAborted()
       const outcome = await ctx.files.save({
         suggestedName: filename,
         mimeType: "text/html",

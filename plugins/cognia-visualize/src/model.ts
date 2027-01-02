@@ -137,6 +137,15 @@ export interface VisualizationFinding {
   params?: Record<string, string | number>
 }
 
+export function proportionScale(data: readonly VisualizationDatum[]): number {
+  let max = 0
+  for (const { value } of data) {
+    if (!Number.isFinite(value) || value < 0) return 0
+    max = Math.max(max, value)
+  }
+  return max
+}
+
 export function validateVisualization(spec: VisualizationSpec): VisualizationFinding[] {
   const findings: VisualizationFinding[] = []
   if (!spec.data.length)
@@ -161,6 +170,16 @@ export function validateVisualization(spec: VisualizationSpec): VisualizationFin
         params: { index: index + 1 },
       })
   })
+  if (
+    spec.data.length &&
+    ["pie", "donut", "treemap"].includes(spec.profile) &&
+    !proportionScale(spec.data)
+  )
+    findings.push({
+      severity: "warning",
+      code: "data.proportions",
+      message: "Shares require nonnegative values with a positive total.",
+    })
   if (!spec.accessibility.summary.trim())
     findings.push({
       severity: "error",

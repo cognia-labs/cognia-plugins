@@ -59,6 +59,22 @@ it("constrains profile to the real renderer set and budgets file-saving tools", 
   expect(timeouts).toMatchObject({ visualize_export: 120_000, visualize_export_report: 120_000 })
 })
 
+it.each([
+  ["visualize_export", { artifactId: "v1", format: "svg" }],
+  ["visualize_export_report", { sessionId: "s1" }],
+] as const)("stops an already cancelled %s before it reads artifacts", async (name, args) => {
+  const artifact = { getArtifact: jest.fn(), listArtifacts: jest.fn(() => []) }
+  const files = { save: jest.fn() }
+  const tools = createVisualizeTools({ artifact, files } as never)
+  const tool = tools.find((entry) => entry.name === name)!
+  await expect(
+    tool.execute(args, { config: {}, signal: AbortSignal.abort() })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(artifact.getArtifact).not.toHaveBeenCalled()
+  expect(artifact.listArtifacts).not.toHaveBeenCalled()
+  expect(files.save).not.toHaveBeenCalled()
+})
+
 it("visualize_export_report reports the calling session through the export pipeline", async () => {
   const exportSession = jest.fn(async () => ({ success: false, error: "Session not found" }))
   const tools = createVisualizeTools({

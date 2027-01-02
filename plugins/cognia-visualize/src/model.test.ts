@@ -86,3 +86,22 @@ it("uses the caller's localized default summary and attaches finding params", ()
     ])
   )
 })
+
+it.each(["pie", "donut", "treemap"] as const)(
+  "warns about unavailable proportions for %s",
+  (profile) => {
+    for (const values of [
+      [0, 0],
+      [2, -1],
+    ]) {
+      const spec = createVisualization({
+        title: "Share",
+        profile,
+        data: values.map((value, i) => ({ label: String(i), value })),
+      })
+      expect(validateVisualization(spec)).toContainEqual(
+        expect.objectContaining({ code: "data.proportions" })
+      )
+    }
+  }
+)

@@ -169,3 +169,21 @@ it("re-renders on locale change and on artifact updates", () => {
   } as Artifact)
   expect(container).toHaveTextContent("Costs")
 })
+
+it("explains an unavailable share in both chart layouts and languages", () => {
+  const source = createVisualization({
+    title: "Share",
+    profile: "pie",
+    data: [{ label: "A", value: 0 }],
+  })
+  for (const locale of ["en", "zh-CN"]) {
+    const root = renderVisualization(source, translate(locale))
+    const message = LOCALES[locale]["preview.noShares"]
+    expect(message).toBeTruthy()
+    for (const svg of root.querySelectorAll("svg")) {
+      expect(svg).toHaveTextContent(message)
+      expect(svg).toHaveAttribute("aria-description", message)
+      expect(svg).not.toHaveTextContent("100%")
+    }
+  }
+})

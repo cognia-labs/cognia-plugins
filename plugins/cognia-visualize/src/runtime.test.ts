@@ -1,5 +1,6 @@
-import type { Artifact, ExportResult, PluginFilesAPI } from "@cognia/plugin-sdk"
+import type { Artifact, ExportResult, PluginArtifactAPI, PluginFilesAPI } from "@cognia/plugin-sdk"
 import manifestJson from "../plugin.json"
+import { createVisualizeTools } from "./tools"
 import { createVisualization, VISUALIZATION_ARTIFACT_KIND } from "./model"
 import { createVisualizeRuntime } from "./runtime"
 
@@ -10,6 +11,8 @@ const t = (key: string, params?: Record<string, string | number>) => {
     text = text.replace(`{${name}}`, String(value))
   return text
 }
+
+type UpdateArtifact = PluginArtifactAPI["updateArtifact"]
 
 function createCtx(artifacts: Map<string, Artifact>) {
   const save = jest.fn(
@@ -50,17 +53,19 @@ function createCtx(artifacts: Map<string, Artifact>) {
         return "v1"
       }),
       getArtifact: (id: string) => artifacts.get(id) ?? null,
-      updateArtifact: jest.fn((id: string, updates) => {
-        const current = artifacts.get(id)!
-        const next = {
-          ...current,
-          title: updates.title ?? current.title,
-          content: updates.content ?? current.content,
-          version: current.version + 1,
-        } as Artifact
-        artifacts.set(id, next)
-        return next
-      }),
+      updateArtifact: jest.fn<ReturnType<UpdateArtifact>, Parameters<UpdateArtifact>>(
+        (id, updates) => {
+          const current = artifacts.get(id)!
+          const next = {
+            ...current,
+            title: updates.title ?? current.title,
+            content: updates.content ?? current.content,
+            version: current.version + 1,
+          }
+          artifacts.set(id, next)
+          return next
+        }
+      ),
       listArtifacts: jest.fn(() => [...artifacts.values()]),
       openArtifact: jest.fn(),
     },
@@ -156,6 +161,69 @@ it("exports a session report through ctx.export.exportSession and saves it", asy
   })
 })
 
+async function exportFixture() {
+  const fixture = createCtx(new Map())
+  await createVisualizeRuntime(fixture.ctx as never).create({
+    title: "Revenue",
+    profile: "bar",
+    data: [{ label: "Q1", value: 10 }],
+    sessionId: "s1",
+  })
+  return { ...fixture, tools: createVisualizeTools(fixture.ctx as never) }
+}
+
+it("checks for cancellation after rendering a visualization and before saving", async () => {
+  const { ctx, save, tools } = await exportFixture()
+  const control = new AbortController()
+  jest.spyOn(ctx.i18n, "getCurrentLocale").mockImplementationOnce(() => {
+    control.abort()
+    return "en"
+  })
+  await expect(
+    tools[7].execute({ artifactId: "v1", format: "html" }, { config: {}, signal: control.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each(["session", "bytes"])("stops a report cancelled during %s export", async (stage) => {
+  const { exportSession, save, tools } = await exportFixture()
+  const control = new AbortController()
+  const blob = new Blob()
+  const read = jest.spyOn(blob, "arrayBuffer").mockImplementation(async () => {
+    await Promise.resolve()
+    if (stage === "bytes") control.abort()
+    return new ArrayBuffer(1)
+  })
+  exportSession.mockImplementationOnce(async () => {
+    await Promise.resolve()
+    if (stage === "session") control.abort()
+    return { success: true, blob }
+  })
+  await expect(
+    tools[8].execute({}, { config: {}, sessionId: "s1", signal: control.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(exportSession).toHaveBeenCalledWith("s1", { format: "visualization-report" })
+  expect(read).toHaveBeenCalledTimes(stage === "session" ? 0 : 1)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each([
+  ["visualize_export", { artifactId: "v1", format: "json" }, "Revenue.json"],
+  ["visualize_export_report", {}, "Chat-2026-09-25.html"],
+] as const)("preserves the %s receipt on late cancellation", async (name, args, filename) => {
+  const { save, tools } = await exportFixture()
+  const control = new AbortController()
+  save.mockImplementationOnce(async () => {
+    control.abort()
+    return { saved: true, platform: "web", location: "downloads" }
+  })
+  const tool = tools.find((entry) => entry.name === name)!
+  await expect(
+    tool.execute(args, { config: {}, sessionId: "s1", signal: control.signal })
+  ).resolves.toMatchObject({ ok: true, saved: true, location: "downloads", filename })
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
 it("update carries the spec title and honors optimistic version checking", async () => {
   const artifacts = new Map<string, Artifact>()
   const { ctx } = createCtx(artifacts)
@@ -196,4 +264,90 @@ it("html export is localized through the plugin i18n surface", async () => {
   const html = new TextDecoder().decode(save.mock.calls[0][0].bytes)
   expect(html).toContain('lang="en"')
   expect(html).toContain("<svg")
+})
+
+it("requests artifact review for tool edits and returns the pending receipt unchanged", async () => {
+  const { ctx } = createCtx(new Map())
+  const runtime = createVisualizeRuntime(ctx as never)
+  const { artifactId } = await runtime.create({
+    title: "Chart",
+    profile: "bar",
+    data: [{ label: "Q1", value: 1 }],
+  })
+  const api = ctx.artifact
+  const current = api.getArtifact(artifactId)!
+  const write = api.updateArtifact.mockReturnValueOnce({ ...current, staged: "review" })
+  api.openArtifact.mockClear()
+  const tool = createVisualizeTools(ctx as never).find(
+    (entry) => entry.name === "visualize_update"
+  )!
+  const receipt = await tool.execute(
+    {
+      artifactId,
+      expectedVersion: 1,
+      spec: { ...runtime.inspect(artifactId).spec, title: "Proposed" },
+    },
+    { signal: new AbortController().signal } as never
+  )
+  expect(write).toHaveBeenCalledWith(
+    artifactId,
+    expect.objectContaining({ agentAuthored: true, expectedVersion: 1 })
+  )
+  expect(receipt).toMatchObject({ ok: true, artifactId, version: 1, staged: "review" })
+  expect(api.openArtifact).not.toHaveBeenCalled()
+  expect(api.getArtifact(artifactId)).toEqual(current)
+})
+
+it("reports unavailable proportions and exports the localized state", async () => {
+  const { ctx, save } = createCtx(new Map())
+  const runtime = createVisualizeRuntime(ctx as never)
+  await runtime.create({ title: "Zero", profile: "pie", data: [{ label: "A", value: 0 }] })
+  expect(runtime.validate("v1")).toMatchObject({
+    ok: true,
+    findings: [{ code: "data.proportions", severity: "warning" }],
+  })
+  await runtime.export({ artifactId: "v1", format: "svg" })
+  expect(new TextDecoder().decode(save.mock.calls[0][0].bytes)).toContain(EN["preview.noShares"])
+})
+
+it.each([
+  ["create", 1, { title: "Revenue", profile: "bar", data: [{ label: "Q1", value: 42 }] }],
+] as const)(
+  "%s forwards cancellation through the Host's asynchronous owner lookup",
+  async (_verb, index, args) => {
+    const { ctx } = createCtx(new Map())
+
+    const control = new AbortController()
+    const api = (
+      ctx as unknown as { artifact: { createArtifact: jest.Mock; openArtifact: jest.Mock } }
+    ).artifact
+    const commit = jest.fn(() => "should-not-exist")
+    api.createArtifact.mockImplementationOnce(async (options: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      control.abort()
+      options.signal?.throwIfAborted()
+      return commit()
+    })
+    const tool = createVisualizeTools(ctx as never)[index]
+    await expect(
+      tool.execute(args, { sessionId: "chat-a", signal: control.signal } as never)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(api.createArtifact.mock.calls[0][0].signal).toBe(control.signal)
+    expect(commit).not.toHaveBeenCalled()
+    expect(api.openArtifact).not.toHaveBeenCalled()
+  }
+)
+
+it("does not persist a visualization after cancellation or include signals in its content", async () => {
+  const { ctx } = createCtx(new Map())
+  const tool = createVisualizeTools(ctx as never)[1]
+  const args = { title: "Revenue", profile: "bar", data: [{ label: "Q1", value: 42 }] }
+  await expect(tool.execute(args, { signal: AbortSignal.abort() } as never)).rejects.toMatchObject({
+    name: "AbortError",
+  })
+  expect(ctx.artifact.createArtifact).not.toHaveBeenCalled()
+  await tool.execute(args, { signal: new AbortController().signal } as never)
+  expect(JSON.parse(ctx.artifact.createArtifact.mock.calls[0][0].content)).not.toHaveProperty(
+    "signal"
+  )
 })
