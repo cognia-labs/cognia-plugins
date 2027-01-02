@@ -129,6 +129,12 @@ The command checks the artifact against the target Host, compares the source
 and lockfile digests and runs both the Host Jest and Node suites. It refuses
 stale input and never synchronizes the mirror or publishes a release.
 
+The Host check also builds Radar and GitHub Delivery in a temporary directory and
+exercises the Host scheduler and Bot queue with synthetic GitHub responses. Run just
+that check with `pnpm test:host /path/to/cognia --radar`. To test existing builds,
+append the directory containing both unpacked plugin directories. The focused
+command does not validate release artifacts or require a synchronized Host mirror.
+
 ### Trying a set in Cognia
 
 Cognia's build stages a plugin set produced anywhere when `COGNIA_PLUGIN_ARTIFACTS` (or

@@ -5,9 +5,11 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { readKitPin } from "./bootstrap.mjs"
+import { buildAll } from "./build.mjs"
 import { pluginProducerSha256, pluginSourceTreeSha256 } from "./plugin/artifacts/produce.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -54,10 +56,27 @@ export async function verifyHost(host, artifact) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (!process.argv[2]) throw new Error("Usage: pnpm test:host <prepared-host-root> [artifact-dir]")
-  const host = path.resolve(process.argv[2])
-  await verifyHost(host, path.resolve(process.argv[3] ?? "artifact"))
+async function runRadarDispatch(host, packages) {
+  const outDir = packages
+    ? path.resolve(packages)
+    : fs.mkdtempSync(path.join(os.tmpdir(), "cognia-radar-"))
+  try {
+    if (!packages) {
+      await buildAll({ requested: ["cognia-contribution-radar", "github-delivery"], outDir })
+    }
+    const config = path.join(root, "scripts/radar-host/jest.config.mjs")
+    execFileSync("pnpm", ["exec", "jest", "--runInBand", "--config", config], {
+      cwd: host,
+      stdio: "inherit",
+      env: { ...process.env, RADAR_PACKAGES: outDir },
+    })
+  } finally {
+    if (!packages) fs.rmSync(outDir, { recursive: true, force: true })
+  }
+}
+
+async function runHostChecks(host, artifact) {
+  await verifyHost(host, artifact)
   // Jest can silently ignore an absent path when the other suites exist.
   assert.equal(new Set(files).size, files.length, "Duplicate Host integration test")
   for (const file of files) assert.ok(fs.statSync(path.join(host, file)).isFile(), file)
@@ -68,4 +87,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   assert.ok(jest.length && node.length, "Expected both Host test runners")
   execFileSync("pnpm", ["test", "--runInBand", "--runTestsByPath", ...jest], options)
   execFileSync(process.execPath, ["--test", "--test-concurrency=1", ...node], options)
+  await runRadarDispatch(host)
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [host, mode, packages] = process.argv.slice(2)
+  if (!host) {
+    throw new Error("Usage: pnpm test:host <host-root> [artifact-dir | --radar [packages-dir]]")
+  }
+  if (mode === "--radar") await runRadarDispatch(path.resolve(host), packages)
+  else await runHostChecks(path.resolve(host), path.resolve(mode ?? "artifact"))
 }
