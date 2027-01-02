@@ -82,12 +82,21 @@ single-writer plan supply the goal and sources when creating the draft.
 Passing just `checkpointId` to `work_parallelize` starts unattempted steps and
 retries recoverable failures. It preserves the original run IDs for waiting
 and cancelled steps. The plan references a single copy of the task inputs.
-Keep that artifact with the plan to resume it later.
+Keep that artifact with the plan to resume it later. Plugin copies sharing a
+JavaScript realm and artifact store wait for the same batch. Each caller then
+reads the recorded results from its own session. An interrupted owner leaves
+no in-memory claim after a restart, so a later explicit resume can pick up
+unfinished steps. A cancellation before dispatch leaves
+a step unattempted. Each specialist role must return a non-empty written result.
 
 For a long draft, pass each review's `scope.end` as the next `startOffset`
 with the same criteria and export checks. The plan records acceptance once
 passing reviews cover the entire version and all specialists have completed.
-An explicit caveat from a reviewer leaves the draft open for further review.
+The reviewer receives the plan goal, references and specialist findings within
+the prompt budget. A link alone cannot establish that its destination was read.
+Link-only evidence and explicit caveats leave the draft open for review. Keep
+all review receipts. Missing, edited or mismatched receipts invalidate the
+corresponding approval and require another review.
 
 For Markdown and HTML, provide `expectedVersion` from the draft read when
 editing. A conflict returns both version numbers and a short comparison

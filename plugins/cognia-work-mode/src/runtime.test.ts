@@ -222,11 +222,31 @@ describe("WorkRuntime", () => {
     expect(dispatchSubagent).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])(
+    "does not reveal an unchanged deliverable while awaiting review (%s)",
+    (review) => {
+      const { artifacts, ctx, openArtifact } = makeContext()
+      const original = makeArtifact({ id: "source-1" })
+      artifacts.set(original.id, original)
+      ctx.artifact.updateArtifact = jest.fn(() =>
+        review ? { ...original, staged: "review" as const } : original
+      )
+      const result = createWorkRuntime(ctx).updateDeliverable({
+        artifactId: original.id,
+        expectedVersion: original.version,
+        content: review ? "Revision" : original.content,
+      })
+      expect(result.version).toBe(original.version)
+      expect(result.staged).toBe(review ? "review" : "unchanged")
+      expect(openArtifact).not.toHaveBeenCalled()
+    }
+  )
+
   it("updates an existing deliverable without dropping unrelated fields", async () => {
     const { artifacts, ctx, openArtifact } = makeContext()
     const updateArtifact = jest.fn((id: string, updates: Partial<Artifact>) => {
       const current = artifacts.get(id)
-      if (current) artifacts.set(id, { ...current, ...updates })
+      if (current) artifacts.set(id, { ...current, ...updates, version: current.version + 1 })
       return artifacts.get(id)!
     })
     ctx.artifact.updateArtifact = updateArtifact
@@ -242,7 +262,7 @@ describe("WorkRuntime", () => {
       content: "Revised evidence-backed draft.",
     })
 
-    expect(result).toEqual({ ok: true, artifactId: "source-1", version: 1, staged: "applied" })
+    expect(result).toEqual({ ok: true, artifactId: "source-1", version: 2, staged: "applied" })
     expect(updateArtifact).toHaveBeenCalledWith("source-1", {
       title: "Revised quarterly brief",
       content: "Revised evidence-backed draft.",
@@ -1069,3 +1089,457 @@ it("resumes the current draft even for a single-writer plan", async () => {
   })
   expect(dispatchSubagent).not.toHaveBeenCalled()
 })
+
+describe("resume and review integrity", () => {
+  const tasks = [{ role: "analyst" as const, prompt: "Find the discrepancy" }]
+  const success = {
+    text: "Final: PASS",
+    channel: "text" as const,
+    toolsAvailable: false,
+    runId: "run",
+  }
+
+  it("shares a pending resume across runtime handles without dispatching a duplicate", async () => {
+    const { runtime, session, ctx, dispatchSubagent } = planContext()
+    dispatchSubagent.mockRejectedValueOnce(new Error("retry"))
+    const { checkpointId } = await runtime.runParallel({ tasks }, session)
+    const sibling = createWorkRuntime({ ...ctx, artifact: { ...ctx.artifact } })
+    const [first, second] = await Promise.all([
+      runtime.runParallel({ checkpointId }, session),
+      sibling.runParallel({ checkpointId }, session),
+    ])
+    expect(dispatchSubagent).toHaveBeenCalledTimes(2)
+    expect(first.status).toBe("completed")
+    expect(second).toEqual(first)
+    await expect(sibling.runParallel({ checkpointId }, { sessionId: "other" })).rejects.toThrow(
+      "checkpoint"
+    )
+  })
+  function evaluatedCopy(ctx: WorkPluginContext) {
+    let runtime!: ReturnType<typeof createWorkRuntime>
+    jest.isolateModules(() => {
+      const other = require("./runtime") as typeof import("./runtime")
+      expect(other.createWorkRuntime).not.toBe(createWorkRuntime)
+      runtime = other.createWorkRuntime({ ...ctx, artifact: { ...ctx.artifact } })
+    })
+    return runtime
+  }
+
+  it("shares the running batch with a separately evaluated copy", async () => {
+    const { runtime, session, ctx, dispatchSubagent } = planContext()
+    dispatchSubagent.mockRejectedValueOnce(new Error("retry"))
+    const { checkpointId } = await runtime.runParallel({ tasks }, session)
+    const other = evaluatedCopy(ctx)
+    const first = runtime.runParallel({ checkpointId }, session)
+    const second = other.runParallel({ checkpointId }, session)
+    await expect(Promise.all([first, second])).resolves.toMatchObject([
+      { status: "completed" },
+      { status: "completed" },
+    ])
+    expect(dispatchSubagent).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(["before", "during"])(
+    "detaches a follower cancelled %s its wait without interrupting the batch",
+    async (timing) => {
+      const { runtime, session, ctx, dispatchSubagent } = planContext()
+      dispatchSubagent.mockRejectedValueOnce(new Error("retry"))
+      const { checkpointId } = await runtime.runParallel({ tasks }, session)
+      const other = evaluatedCopy(ctx)
+      let finish!: (value: typeof success) => void
+      dispatchSubagent.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      const owner = runtime.runParallel({ checkpointId }, session)
+      const controller = new AbortController()
+      if (timing === "before") controller.abort()
+      const follower = other
+        .runParallel({ checkpointId }, { ...session, signal: controller.signal })
+        .then(
+          (result) => result.status,
+          (error: Error) => error.name
+        )
+      if (timing === "during") controller.abort()
+      const detached = await Promise.race([
+        follower,
+        new Promise((resolve) => setTimeout(() => resolve("still waiting"), 0)),
+      ])
+      const waiting = other.runParallel({ checkpointId }, session)
+      finish(success)
+      const saved = await owner
+      expect(saved.status).toBe("completed")
+      await expect(waiting).resolves.toEqual(saved)
+      expect(dispatchSubagent).toHaveBeenCalledTimes(2)
+      expect(detached).toBe("AbortError")
+      await expect(follower).resolves.toBe("AbortError")
+    }
+  )
+
+  it("does not claim a failed checkpoint for an already cancelled retry", async () => {
+    const { runtime, session, ctx, dispatchSubagent } = planContext()
+    dispatchSubagent.mockRejectedValueOnce(new Error("retry"))
+    const { checkpointId } = await runtime.runParallel({ tasks }, session)
+    const controller = new AbortController()
+    controller.abort()
+    jest.mocked(ctx.artifact.updateArtifact).mockClear()
+    await expect(
+      runtime.runParallel({ checkpointId }, { ...session, signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(ctx.artifact.updateArtifact).not.toHaveBeenCalled()
+    expect(dispatchSubagent).toHaveBeenCalledTimes(1)
+    await expect(runtime.runParallel({ checkpointId }, session)).resolves.toMatchObject({
+      status: "completed",
+    })
+  })
+
+  it("publishes the claim before a listener can resume a just-created checkpoint", async () => {
+    const { runtime, session, ctx, createArtifact, dispatchSubagent } = planContext()
+    const other = evaluatedCopy(ctx)
+    const write = createArtifact.getMockImplementation()!
+    let joined: ReturnType<typeof runtime.runParallel> | undefined
+    createArtifact.mockImplementation(async (input) => {
+      const id = await write(input)
+      if (input.kind === "checkpoint") joined = other.runParallel({ checkpointId: id }, session)
+      return id
+    })
+    const first = await runtime.runParallel({ tasks }, session)
+    await expect(joined).resolves.toEqual(first)
+    expect(dispatchSubagent).toHaveBeenCalledTimes(1)
+  })
+
+  it("resumes an interrupted owner after its runtime is gone without rerunning completed steps", async () => {
+    const { runtime, session, ctx, artifacts, dispatchSubagent } = planContext()
+    dispatchSubagent.mockResolvedValueOnce(success).mockRejectedValueOnce(new Error("retry"))
+    const { checkpointId } = await runtime.runParallel(
+      { tasks: [...tasks, { ...tasks[0], prompt: "later" }] },
+      session
+    )
+    const checkpoint = artifacts.get(checkpointId!)!
+    const data = JSON.parse(checkpoint.content)
+    data.status = "running"
+    data.dispatchId = "interrupted-owner"
+    artifacts.set(checkpointId!, { ...checkpoint, content: JSON.stringify(data) })
+    const other = evaluatedCopy(ctx)
+    const resumed = await other.runParallel({ checkpointId }, session)
+    expect(resumed.status).toBe("completed")
+    expect(resumed.results[0].runId).toBe(success.runId)
+    expect(dispatchSubagent.mock.calls.map(([, prompt]) => prompt)).toEqual([
+      tasks[0].prompt,
+      "later",
+      "later",
+    ])
+  })
+
+  it("does not dispatch when the checkpoint version cannot be claimed", async () => {
+    const { runtime, session, dispatchSubagent, ctx } = planContext()
+    dispatchSubagent.mockRejectedValueOnce(new Error("retry"))
+    const { checkpointId } = await runtime.runParallel({ tasks }, session)
+    jest.mocked(ctx.artifact.updateArtifact).mockImplementationOnce(() => {
+      throw new Error("stale checkpoint")
+    })
+    await expect(runtime.runParallel({ checkpointId }, session)).rejects.toThrow("stale checkpoint")
+    expect(dispatchSubagent).toHaveBeenCalledTimes(1)
+  })
+
+  it("retains a pending claim until every dispatched sibling has settled after a save failure", async () => {
+    const { runtime, session, dispatchSubagent, ctx } = planContext()
+    dispatchSubagent
+      .mockRejectedValueOnce(new Error("retry"))
+      .mockRejectedValueOnce(new Error("retry"))
+    const { checkpointId } = await runtime.runParallel(
+      { tasks: [...tasks, { ...tasks[0], prompt: "long" }] },
+      session
+    )
+    let finish!: (value: typeof success) => void
+    dispatchSubagent
+      .mockImplementationOnce(async () => {
+        jest.mocked(ctx.artifact.updateArtifact).mockImplementationOnce(() => {
+          throw new Error("checkpoint write failed")
+        })
+        return success
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+    const first = runtime.runParallel({ checkpointId }, session)
+    const observed = first.catch((e: Error) => e.message)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const second = createWorkRuntime({ ...ctx, artifact: { ...ctx.artifact } }).runParallel(
+      { checkpointId },
+      session
+    )
+    finish(success)
+    const settled = await Promise.allSettled([observed, second])
+    expect(settled[0]).toMatchObject({ value: "checkpoint write failed" })
+    expect(dispatchSubagent.mock.calls.filter(([, prompt]) => prompt === "long")).toHaveLength(2)
+  })
+
+  it.each([
+    "[official](https://example.org/report)",
+    "<https://example.org/report>",
+    "- [one](https://example.org/1)\n- [two](https://example.org/2)",
+  ])("treats %s as references only", async (source) => {
+    const { runtime, session, dispatchSubagent } = planContext()
+    const draft = await runtime.createDeliverable({
+      ...session,
+      kind: "report",
+      goal: "Inform",
+      content: "Draft",
+      title: "Report",
+      sources: [source],
+    })
+    dispatchSubagent.mockResolvedValueOnce(success)
+    const review = await runtime.reviewDeliverable({ ...session, ...draft })
+    const summary = await runtime.runParallel({ checkpointId: draft.checkpointId }, session)
+    expect(review).toMatchObject({ sourceReview: "references-only", status: "pass-with-caveats" })
+    expect(summary.delivery?.status).toBe("needs-review")
+  })
+
+  it("rejects contradictory or repeated verdicts", () => {
+    expect(parseReviewStatus("Final: REVISE\nFinal: PASS")).toBe("unknown")
+    expect(parseReviewStatus("PASS\nPASS")).toBe("unknown")
+  })
+
+  it("releases a failed resume so a later explicit retry can run", async () => {
+    const { runtime, session, dispatchSubagent } = planContext()
+    dispatchSubagent
+      .mockRejectedValueOnce(new Error("retry"))
+      .mockRejectedValueOnce(new Error("again"))
+    const { checkpointId } = await runtime.runParallel({ tasks }, session)
+    const [first, second] = await Promise.all([
+      runtime.runParallel({ checkpointId }, session),
+      runtime.runParallel({ checkpointId }, session),
+    ])
+    expect(first.status).toBe("failed")
+    expect(second).toEqual(first)
+    const third = await runtime.runParallel({ checkpointId }, session)
+    expect(third.status).toBe("completed")
+    expect(dispatchSubagent).toHaveBeenCalledTimes(3)
+  })
+
+  it("marks a cancellation before dispatch as unattempted and resumes it exactly once", async () => {
+    const { runtime, session, createArtifact, dispatchSubagent } = planContext()
+    const ac = new AbortController()
+    const create = createArtifact.getMockImplementation()!
+    createArtifact.mockImplementation(async (input) => {
+      const result = await create(input)
+      if (input.kind === "checkpoint") ac.abort()
+      return result
+    })
+    const stopped = await runtime.runParallel({ tasks }, { ...session, signal: ac.signal })
+    expect(dispatchSubagent).not.toHaveBeenCalled()
+    expect(stopped).toMatchObject({ status: "cancelled", results: [{ attempted: false }] })
+    const resumed = await runtime.runParallel({ checkpointId: stopped.checkpointId }, session)
+    expect(resumed.status).toBe("completed")
+    await runtime.runParallel({ checkpointId: stopped.checkpointId }, session)
+    expect(dispatchSubagent).toHaveBeenCalledTimes(1)
+  })
+  it("does not assume that a cancelled dispatch with no run ID was never tried", async () => {
+    const { runtime, session, dispatchSubagent } = planContext()
+    dispatchSubagent.mockRejectedValueOnce(
+      Object.assign(new Error("stopped"), { name: "AbortError" })
+    )
+    const stopped = await runtime.runParallel({ tasks }, session)
+    const resumed = await runtime.runParallel({ checkpointId: stopped.checkpointId }, session)
+    expect(resumed.status).toBe("cancelled")
+    expect(dispatchSubagent).toHaveBeenCalledTimes(1)
+  })
+
+  it("provides the actual outcome and sources to a tool-free reviewer and labels link-only evidence", async () => {
+    const { runtime, session, dispatchSubagent, artifacts } = planContext()
+    const goal = "Compare July tariffs"
+    const source = "https://example.org/schedule"
+    const draft = await runtime.createDeliverable({
+      ...session,
+      title: "Brief",
+      goal,
+      sources: [source],
+      kind: "report",
+      content: "Annual rates.",
+    })
+    dispatchSubagent.mockResolvedValueOnce(success)
+    const verdict = await runtime.reviewDeliverable({ ...session, ...draft })
+    expect(dispatchSubagent.mock.calls[0][1]).toContain(goal)
+    expect(dispatchSubagent.mock.calls[0][1]).toContain(source)
+    expect(dispatchSubagent.mock.calls[0][1]).toMatch(/unverified/i)
+    expect(verdict).toMatchObject({ status: "pass-with-caveats", sourceReview: "references-only" })
+    expect(artifacts.get(verdict.reviewArtifactId)?.content).toContain(source)
+    const read = await runtime.runParallel({ checkpointId: draft.checkpointId }, session)
+    expect(read.delivery?.status).toBe("needs-review")
+  })
+
+  it("makes specialist evidence available without exceeding the review budget", async () => {
+    const { runtime, session, dispatchSubagent } = planContext()
+    dispatchSubagent
+      .mockResolvedValueOnce({ ...success, text: "Evidence x" + "y".repeat(5000) })
+      .mockResolvedValueOnce(success)
+    const { checkpointId } = await runtime.runParallel({ tasks, goal: "Original goal" }, session)
+    const draft = await runtime.createDeliverable({
+      ...session,
+      checkpointId,
+      title: "Brief",
+      kind: "report",
+      content: "x".repeat(60000),
+    })
+    const verdict = await runtime.reviewDeliverable({ ...session, ...draft })
+    const prompt = dispatchSubagent.mock.calls[1][1]
+    expect(prompt).toContain("Original goal")
+    expect(prompt).toContain("Evidence x")
+    expect(prompt.length).toBeLessThanOrEqual(62000)
+    expect(verdict.truncated).toBe(true)
+    expect(verdict.scope.end).toBeLessThan(60000)
+    expect(verdict.scope.end).toBeGreaterThan(0)
+  })
+
+  it.each(["removed", "changed", "owner", "target", "session"])(
+    "withdraws acceptance when a review receipt is %s and permits a new review",
+    async (reason) => {
+      const { runtime, session, dispatchSubagent, artifacts } = planContext()
+      const draft = await runtime.createDeliverable({
+        ...session,
+        title: "Memo",
+        kind: "report",
+        content: "Done.",
+      })
+      dispatchSubagent.mockResolvedValue(success)
+      const { reviewArtifactId } = await runtime.reviewDeliverable({ ...session, ...draft })
+      const read = async () =>
+        (await runtime.runParallel({ checkpointId: draft.checkpointId }, session)).delivery
+      expect((await read())?.status).toBe("accepted")
+      const receipt = artifacts.get(reviewArtifactId)!
+      if (reason === "removed") artifacts.delete(reviewArtifactId)
+      if (reason === "changed") artifacts.set(reviewArtifactId, { ...receipt, version: 2 })
+      if (reason === "owner")
+        artifacts.set(reviewArtifactId, {
+          ...receipt,
+          metadata: {
+            ...receipt.metadata,
+            plugin: { ...receipt.metadata!.plugin!, ownerPluginId: "foreign" },
+          },
+        })
+      if (reason === "target")
+        artifacts.set(reviewArtifactId, {
+          ...receipt,
+          metadata: { ...receipt.metadata, derivedFromVersionId: 42 },
+        })
+      if (reason === "session") artifacts.set(reviewArtifactId, { ...receipt, sessionId: "other" })
+      const checked = await read()
+      expect(checked?.status).toBe("needs-review")
+      expect(checked?.reviewIssue).toBeTruthy()
+      expect(checked?.reviewArtifactId).toBeUndefined()
+      expect(checked?.reviewArtifactIds).toBeUndefined()
+      await runtime.reviewDeliverable({ ...session, ...draft })
+      expect((await read())?.status).toBe("accepted")
+    }
+  )
+
+  it("checks every window receipt before composing an approval", async () => {
+    const { runtime, session, dispatchSubagent, artifacts } = planContext()
+    const draft = await runtime.createDeliverable({
+      ...session,
+      title: "Long",
+      kind: "report",
+      content: "x".repeat(60001),
+    })
+    dispatchSubagent.mockResolvedValue(success)
+    const first = await runtime.reviewDeliverable({ ...session, ...draft })
+    const initial = artifacts.get(first.reviewArtifactId)!
+    artifacts.set(first.reviewArtifactId, { ...initial, version: 2 })
+    await runtime.reviewDeliverable({ ...session, ...draft, startOffset: first.scope.end })
+    const read = await runtime.runParallel({ checkpointId: draft.checkpointId }, session)
+    expect(read.delivery?.status).toBe("needs-review")
+    expect(JSON.parse(artifacts.get(draft.checkpointId!)!.content).status).toBe("needs-review")
+  })
+
+  it.each(["analyst", "researcher", "deliverable-reviewer"] as const)(
+    "requires a substantive %s result before accepting the work",
+    async (role) => {
+      const { runtime, session, dispatchSubagent, artifacts } = planContext()
+      dispatchSubagent
+        .mockResolvedValueOnce({ ...success, text: "  \n", finishReason: "stop" })
+        .mockResolvedValueOnce(success)
+      const first = await runtime.runParallel({ tasks: [{ role, prompt: "Inspect" }] }, session)
+      expect(first).toMatchObject({
+        status: "failed",
+        results: [{ status: "failed", error: expect.stringMatching(/empty|no text/i) }],
+      })
+      const draft = await runtime.createDeliverable({
+        ...session,
+        title: "Brief",
+        checkpointId: first.checkpointId,
+        kind: "report",
+        content: "Done",
+      })
+      await runtime.reviewDeliverable({ ...session, ...draft })
+      expect(JSON.parse(artifacts.get(first.checkpointId!)!.content).status).toBe("needs-review")
+    }
+  )
+})
+
+it("keeps a version change while filing the receipt from becoming an approval", async () => {
+  const { runtime, artifacts, session, dispatchSubagent, createArtifact } = planContext()
+  const draft = await runtime.createDeliverable({
+    ...session,
+    title: "Brief",
+    kind: "report",
+    content: "Before.",
+  })
+  const create = createArtifact.getMockImplementation()!
+  createArtifact.mockImplementation(async (input) => {
+    const id = await create(input)
+    if (input.kind === "review") {
+      const original = artifacts.get(draft.artifactId)!
+      artifacts.set(draft.artifactId, { ...original, version: 2, content: "After." })
+    }
+    return id
+  })
+  dispatchSubagent.mockResolvedValueOnce({
+    channel: "text",
+    toolsAvailable: false,
+    text: "Final: PASS",
+  })
+  const result = await runtime.reviewDeliverable({ ...session, ...draft })
+  expect(result).toMatchObject({ ok: false, stale: true, status: "unknown" })
+  expect(JSON.parse(artifacts.get(draft.checkpointId!)!.content).status).toBe("needs-review")
+})
+
+it.each(["deliverable", "review", "task-inputs", "checkpoint"] as const)(
+  "cancels %s creation while the host resolves its chat",
+  async (step) => {
+    const { artifacts, createArtifact, ctx, dispatchSubagent, openArtifact } = makeContext()
+    const runtime = createWorkRuntime(ctx)
+    const controller = new AbortController()
+    const execution = { sessionId: "session-1", signal: controller.signal }
+    if (step === "review") artifacts.set("source-1", makeArtifact({ id: "source-1" }))
+    if (step === "checkpoint")
+      createArtifact.mockImplementationOnce(createArtifact.getMockImplementation()!)
+    createArtifact.mockImplementationOnce(async (options) => {
+      await Promise.resolve()
+      controller.abort()
+      ;(options as { signal?: AbortSignal }).signal?.throwIfAborted()
+      return "unexpected"
+    })
+    const run =
+      step === "review"
+        ? runtime.reviewDeliverable({ artifactId: "source-1" }, execution)
+        : step === "task-inputs"
+          ? runtime.runParallel({ tasks: [{ role: "analyst", prompt: "Review" }] }, execution)
+          : runtime.createDeliverable({
+              kind: "report",
+              title: "Report",
+              content: "Contents",
+              goal: "Decide",
+              ...execution,
+            })
+    await expect(run).rejects.toMatchObject({ name: "AbortError" })
+    for (const [options] of createArtifact.mock.calls) expect(options).toMatchObject(execution)
+    expect(openArtifact).not.toHaveBeenCalled()
+    if (step === "task-inputs") expect(dispatchSubagent).not.toHaveBeenCalled()
+  }
+)
