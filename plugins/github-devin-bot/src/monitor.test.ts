@@ -400,6 +400,224 @@ it("continues inspecting cached heads for CI when PR listing returns 304", async
     expect.objectContaining({ payload: expect.objectContaining({ mode: "repair", revision: SHA }) })
   )
 })
+it("commits the read watermark, pull heads and ETag from the memoized scan on dispatch retry", async () => {
+  const f = polling()
+  let time = NOW
+  const later = { ...issue, number: 9, created_at: new Date(NOW + 30_000).toISOString() }
+  const normal = f.mocks.request.getMockImplementation()!
+  f.mocks.request.mockImplementation((binding, url) => {
+    if (url.includes("/pulls?"))
+      return Promise.resolve({ status: 200, headers: { etag: "one" }, data: [pr] })
+    if (!url.includes("/issues?")) return normal(binding, url)
+    const since = Date.parse(new URL(url, "https://example.org").searchParams.get("since")!)
+    const data = [issue, later].filter((item) => {
+      const created = Date.parse(item.created_at)
+      return created >= since && created <= time
+    })
+    return Promise.resolve({ status: 200, headers: {}, data })
+  })
+  f.mocks.enqueue.mockRejectedValueOnce(new Error("retry"))
+  const scan = () => monitor(f.context, f.run, f.config, () => time)
+  await expect(scan()).rejects.toThrow("retry")
+  time += 60_000
+  await scan()
+  expect(f.memory.get(`monitor:v1:install:${f.config.repository}`)).toMatchObject({
+    lastScanAt: NOW,
+    since: new Date(NOW - 1000).toISOString(),
+    pulls: [pr],
+    pullsEtag: "one",
+  })
+  f.memo.clear()
+  time += 61_000
+  await scan()
+  expect(f.mocks.enqueue).toHaveBeenCalledTimes(4)
+  expect(f.mocks.enqueue).toHaveBeenLastCalledWith(
+    "run",
+    expect.objectContaining({
+      payload: expect.objectContaining({ number: 9 }),
+    })
+  )
+  expect(f.mocks.request.mock.calls.filter(([, url]) => url.includes("/issues?"))).toHaveLength(2)
+})
+
+it("never validates later PR pages with the first page ETag or runs CI for a closed pull", async () => {
+  const f = polling("review")
+  const key = `monitor:v1:install:${f.config.repository}`
+  const pulls = Array.from({ length: 101 }, (_, i) => ({ ...pr, number: i + 1, draft: i < 100 }))
+  let second = false
+  const normal = f.mocks.request.getMockImplementation()!
+  const closed = { ...issue, number: 101, pull_request: {}, state: "closed" }
+  f.mocks.request.mockImplementation(
+    async (binding, url, init?: { headers: Record<string, string> }) => {
+      if (url.includes("/issues?"))
+        return { status: 200, headers: {}, data: second ? [closed] : [] }
+      if (!url.includes("/pulls?")) return normal(binding, url)
+      if (init?.headers["If-None-Match"]) return { status: 304, headers: {}, data: undefined }
+      if (url.endsWith("page=1"))
+        return {
+          status: 200,
+          headers: { etag: "first", link: '<next>; rel="next"' },
+          data: pulls.slice(0, 100),
+        }
+      return { status: 200, headers: {}, data: second ? [] : pulls.slice(100) }
+    }
+  )
+  await monitor(f.context, f.run, f.config, () => NOW)
+  expect(f.mocks.enqueue).toHaveBeenCalledTimes(1)
+  second = true
+  f.memo.clear()
+  f.mocks.request.mockClear()
+  f.mocks.cancelResource.mockClear()
+  await monitor(f.context, f.run, f.config, () => NOW + 61_000)
+  expect(f.memory.get(key)).toMatchObject({ pulls: pulls.slice(0, 100) })
+  expect(f.mocks.cancelResource).toHaveBeenCalledWith("run", { resourceId: "acme/widgets#101" })
+  expect(f.mocks.request.mock.calls.some(([, url]) => url.includes("head_sha="))).toBe(false)
+  expect(f.mocks.request.mock.calls.filter(([, url]) => url.includes("/pulls?"))).toHaveLength(2)
+})
+
+it.each(["dismissed", "succeeded", "running"] as const)(
+  "reschedules only explicitly selected dismissed work on reopen (%s)",
+  async (status) => {
+    const f = polling()
+    const eventIds: string[] = []
+    f.context.bots.enqueue = async (_run, input) => {
+      eventIds.push(input.eventId)
+      return { deliveryId: "delivery-" + eventIds.length }
+    }
+    f.context.bots.listDeliveries = jest.fn(async () => [
+      {
+        id: "delivery-1",
+        eventId: "bev_bot_" + eventIds[0],
+        status,
+        triggerId: "work",
+        type: "github-devin.work",
+        attempts: 1,
+        receivedAt: NOW,
+      },
+    ])
+    const scan = async (after: number) => {
+      f.memo.clear()
+      return monitor(f.context, f.run, f.config, () => NOW + after * 61_000)
+    }
+    await scan(0)
+    f.item.state = "closed"
+    await scan(1)
+    f.item.state = "open"
+    await scan(2)
+    expect(eventIds).toHaveLength(1)
+    f.run.event.triggerId = "backfill"
+    f.run.event.payload = { numbers: [7] }
+    const result = await scan(3)
+    expect(result.output.dispatched).toBe(status === "dismissed" ? 1 : 0)
+    expect(new Set(eventIds).size).toBe(status === "dismissed" ? 2 : 1)
+    expect(f.context.bots.listDeliveries).toHaveBeenCalledWith(
+      "run",
+      expect.objectContaining({
+        resourceId: "acme/widgets#7",
+        triggerId: "work",
+      })
+    )
+  }
+)
+
+function reviewBackfill(prior: string | true = "original") {
+  const f = polling("review")
+  const id = workId(f.work)
+  const key = `dispatched:v1:${f.run.installationId}:${id}`
+  f.memory.set(key, prior)
+  f.run.event.triggerId = "backfill"
+  f.run.event.payload = { numbers: [f.item.number] }
+  const page = Array.from({ length: 200 }, (_, index) => ({
+    id: `other-${index}`,
+    eventId: `bev_bot_other-${index}`,
+    triggerId: "work",
+    type: "github-devin.work",
+    receivedAt: NOW - index,
+    attempts: 1,
+    status: "dismissed" as const,
+  }))
+  const original = { ...page[0], id: "original", eventId: `bev_bot_${id}`, receivedAt: NOW - 1000 }
+  return { ...f, id, key, page, original }
+}
+
+it.each([
+  ["dismissed", false],
+  ["running", false],
+  ["succeeded", false],
+  ["dismissed", true],
+] as const)(
+  "finds a %s PR delivery beyond the first page (legacy marker %s)",
+  async (status, legacy) => {
+    const f = reviewBackfill(legacy ? true : "original")
+    const history = [
+      ...f.page,
+      ...(legacy ? f.page.map((row) => ({ ...row, id: "next-" + row.id })) : []),
+      { ...f.original, status },
+    ]
+    const deliveries = jest.fn(async (_runId: string, { offset = 0, limit = 50 } = {}) =>
+      history.slice(offset, offset + limit)
+    )
+    f.context.bots.listDeliveries = deliveries
+    const result = await monitor(f.context, f.run, f.config, () => NOW)
+    const offsets = legacy ? [0, 200, 400] : [0, 200]
+    expect(deliveries.mock.calls).toEqual(
+      offsets.map((offset) => [
+        "run",
+        { resourceId: "acme/widgets#8", triggerId: "work", limit: 200, offset },
+      ])
+    )
+    expect(result.output.dispatched).toBe(status === "dismissed" ? 1 : 0)
+    if (status !== "dismissed") {
+      expect(f.mocks.enqueue).not.toHaveBeenCalled()
+      expect(f.memory.get(f.key)).toBe("original")
+      return
+    }
+    const retry = `${f.id}/backfill/delivery`
+    expect(f.mocks.enqueue).toHaveBeenCalledWith("run", expect.objectContaining({ eventId: retry }))
+    expect(f.memory.get(f.key)).toBe("child")
+    history.unshift({ ...f.original, id: "child", eventId: "bev_bot_" + retry, status: "running" })
+    f.memo.clear()
+    f.run.event.deliveryId = "next-request"
+    const repeated = await monitor(f.context, f.run, f.config, () => NOW + 1000)
+    expect(repeated.output.dispatched).toBe(0)
+    expect(f.mocks.enqueue).toHaveBeenCalledTimes(1)
+    expect(deliveries).toHaveBeenCalledTimes(offsets.length + 1)
+  }
+)
+
+it.each(["expired", "unpaged"])("refuses a backfill with %s delivery history", async (kind) => {
+  const f = reviewBackfill()
+  const deliveries = jest
+    .fn()
+    .mockResolvedValueOnce(f.page)
+    .mockResolvedValueOnce(kind === "expired" ? f.page.slice(-1) : f.page)
+    .mockRejectedValue(new Error("Unexpected extra page"))
+  f.context.bots.listDeliveries = deliveries
+  await expect(monitor(f.context, f.run, f.config, () => NOW)).rejects.toThrow(
+    "Cannot verify the previous delivery for acme/widgets#8"
+  )
+  expect(deliveries).toHaveBeenCalledTimes(2)
+  expect(f.mocks.enqueue).not.toHaveBeenCalled()
+  expect(f.memory.get(f.key)).toBe("original")
+})
+
+it("stops a cancelled backfill before rescheduling the dismissed delivery", async () => {
+  const f = reviewBackfill()
+  const controller = new AbortController()
+  f.context.bots.listDeliveries = jest
+    .fn()
+    .mockResolvedValueOnce(f.page)
+    .mockImplementationOnce(async () => {
+      controller.abort()
+      return [f.original]
+    })
+  await expect(
+    monitor(f.context, { ...f.run, signal: controller.signal }, f.config, () => NOW)
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(f.mocks.enqueue).not.toHaveBeenCalled()
+  expect(f.memory.get(f.key)).toBe("original")
+})
+
 it("keeps cursor unchanged on request failure and records a visible sync error", async () => {
   const f = polling()
   f.mocks.request.mockResolvedValue({ status: 429, headers: { "Retry-After": "10" }, data: {} })

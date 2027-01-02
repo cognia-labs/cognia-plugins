@@ -13,7 +13,7 @@ import { executeCommand } from "./execute"
 import { readerFor, readIdentity, resolveTrigger } from "./identity"
 import { initialCursor, pollCandidates, WEBHOOK_SAFETY_NET_MS, type PollCursor } from "./poll"
 import { checkReadiness, claimTrigger, hostWarnings } from "./readiness"
-import { candidateFromEvent, considerCandidate, type CandidateOutcome } from "./receive"
+import { candidateFromEvent, considerCandidate, pruneSeen, type CandidateOutcome } from "./receive"
 import { AuthorCheckUnavailableError } from "./recheck"
 import { replyToCommand } from "./reply"
 
@@ -69,13 +69,18 @@ export async function receiveCommands(
       reader,
       { id: cursor.repositoryId, fullName: config.repository },
       cursor,
-      scanAt
+      scanAt,
+      Math.max(watermark, scanAt - config.commandMaxAgeMs)
     )
     for (const candidate of candidates) {
       run.signal.throwIfAborted()
       tally(await considerCandidate(ctx, run, config, env, candidate))
     }
     // The cursor moves only after every candidate was handled; a failed scan replays safely.
+    if (!cursor.prunedAt || scanAt - cursor.prunedAt >= 24 * 3_600_000) {
+      await pruneSeen(ctx, run.installationId, scanAt)
+      next.prunedAt = scanAt
+    }
     await ctx.storage.set(key, next)
     await ctx.bots.recordMonitor(run.runId, {
       lastSuccessAt: scanAt,

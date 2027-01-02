@@ -139,6 +139,35 @@ describe("GitHub Delivery v3 official plugin", () => {
     expect(JSON.parse(request.mock.calls[2][1].body).body).toBe("")
   })
 
+  it("does not request classic repo scope for a personal token identity check", async () => {
+    const request = jest
+      .fn()
+      .mockResolvedValueOnce({ status: 404, headers: {}, data: {} })
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: { id: 17, login: "reader" } })
+    const status = await checkGithubHealth(providerContext(request))
+    expect(status.health).toBe("healthy")
+    expect(status.requiredPermissions ?? []).toEqual([])
+    expect(status.grantedPermissions).toBeUndefined()
+    const pat = githubIntegration.authStrategies.find((strategy) => strategy.id === "pat")
+    expect(pat?.providerId).toBe("github-pat")
+    expect(pat?.scopes ?? []).toEqual([])
+  })
+
+  it.each([null, {}, { id: 17 }, { login: "reader" }, { login: " ", id: 17 }])(
+    "does not mark an incomplete user response as authenticated (%#)",
+    async (data) => {
+      const request = jest
+        .fn()
+        .mockResolvedValueOnce({ status: 404, headers: {}, data: {} })
+        .mockResolvedValueOnce({ status: 200, headers: {}, data })
+      await expect(checkGithubHealth(providerContext(request))).rejects.toMatchObject({
+        category: "validation",
+        status: 200,
+      })
+      expect(request).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it("discovers PAT repositories and scoped health without requiring GitHub App identity", async () => {
     const request = jest
       .fn()
@@ -152,7 +181,7 @@ describe("GitHub Delivery v3 official plugin", () => {
       .mockResolvedValueOnce({
         status: 200,
         headers: { "x-oauth-scopes": "repo, read:user" },
-        data: { login: "actor" },
+        data: { id: 17, login: "actor" },
       })
     const context = providerContext(request)
     expect(
@@ -168,6 +197,28 @@ describe("GitHub Delivery v3 official plugin", () => {
     await expect(
       listGithubResources({ accountId: "account-1", kind: "unknown" }, context)
     ).rejects.toThrow("Unsupported")
+  })
+
+  it.each([
+    { headers: { "retry-after": "60" }, data: {} },
+    { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893456000" }, data: {} },
+    { headers: {}, data: { message: "You have exceeded a secondary rate limit." } },
+  ])("stops health checks and repository discovery at a rate-limited 403 ($#)", async (fixture) => {
+    for (const operation of ["health", "repositories"]) {
+      const request = jest.fn().mockResolvedValue({ status: 403, ...fixture })
+      const context = providerContext(request)
+      const result =
+        operation === "health"
+          ? checkGithubHealth(context)
+          : listGithubResources({ accountId: "account-1", kind: "repository" }, context)
+      await expect(result).rejects.toMatchObject({
+        status: 403,
+        category: "rate_limit",
+        retryAfter: fixture.headers["retry-after"],
+        rateLimitReset: fixture.headers["x-ratelimit-reset"],
+      })
+      expect(request).toHaveBeenCalledTimes(1)
+    }
   })
 
   it.each([false, true])(
@@ -514,7 +565,7 @@ describe("GitHub Delivery v3 official plugin", () => {
     expect(request).not.toHaveBeenCalled()
   })
   it("publishes complete action schemas and host-owned providers", () => {
-    expect(githubPlugin.manifest.version).toBe("3.0.1")
+    expect(githubPlugin.manifest.version).toBe("3.0.2")
     expect(githubPlugin.manifest.engines).toEqual({ cognia: ">=0.1.0" })
     expect(githubIntegration.authStrategies.map((strategy) => strategy.id)).toEqual([
       "github-app",
@@ -1080,7 +1131,55 @@ describe("GitHub Delivery issue reads and issue creation", () => {
     })
   })
 
-  it("creates an issue with only the fields given", async () => {
+  it("keeps independently approved jobs separate, then recovers only its own lost reply", async () => {
+    const now = new Date().toISOString()
+    const old = {
+      number: 1,
+      state: "closed",
+      title: "Bug",
+      body: "Steps",
+      assignees: [{ login: "previous" }],
+      created_at: now,
+    }
+    const input = {
+      repoFullName: "owner/repo",
+      title: "Bug",
+      body: "Steps",
+      assignees: ["new"],
+      labels: ["today"],
+      milestone: 2,
+    }
+    const { request, ctx } = context([{ data: [old] }, { status: 502, data: {} }])
+    await expect(githubExports.createIssue(input, ctx)).rejects.toMatchObject({ status: 502 })
+    const first = JSON.parse(request.mock.calls[1][1].body)
+    expect(first).toEqual({
+      title: "Bug",
+      body: expect.stringMatching(/^Steps\n\n<!-- cognia-issue:v1:[a-f0-9]+ -->$/),
+      assignees: input.assignees,
+      labels: input.labels,
+      milestone: input.milestone,
+    })
+    const own = { ...first, number: 2, created_at: now }
+    const replay = context([
+      {
+        data: [old],
+        headers: { link: '<https://api.github.com/repositories/1/issues?page=2>; rel="next"' },
+      },
+      { data: [own] },
+    ])
+    await expect(githubExports.createIssue(input, replay.ctx)).resolves.toEqual(own)
+    expect(replay.request.mock.calls.map((call) => call[1].method)).toEqual(["GET", "GET"])
+    const distinct = context([{ data: [own] }, { status: 201, data: { number: 3 } }])
+    await expect(
+      githubExports.createIssue(input, { ...distinct.ctx, jobId: "another" })
+    ).resolves.toEqual({ number: 3 })
+    expect(JSON.parse(distinct.request.mock.calls[1][1].body).body).not.toBe(first.body)
+  })
+
+  const markedSteps =
+    "Steps\n\n<!-- cognia-issue:v1:5e8c9902207afaeb7120430c585a445f21e92932081d64bc99f80e4925bcb002 -->"
+
+  it("preserves the approved fields and appends an opaque operation marker", async () => {
     const { request, ctx } = context([{ data: [] }, { status: 201, data: { number: 9 } }])
     await expect(
       githubExports.createIssue(
@@ -1091,7 +1190,7 @@ describe("GitHub Delivery issue reads and issue creation", () => {
     expect(request).toHaveBeenLastCalledWith("https://api.github.com/repos/owner/repo/issues", {
       method: "POST",
       headers: expect.any(Object),
-      body: JSON.stringify({ title: "Crash on save", body: "Steps", labels: ["bug"] }),
+      body: JSON.stringify({ title: "Crash on save", body: markedSteps, labels: ["bug"] }),
     })
   })
 
@@ -1103,11 +1202,11 @@ describe("GitHub Delivery issue reads and issue creation", () => {
           {
             number: 3,
             title: "Crash on save",
-            body: "Steps",
+            body: markedSteps,
             created_at: createdAt,
             pull_request: {},
           },
-          { number: 4, title: "Crash on save", body: "Steps", created_at: createdAt },
+          { number: 4, title: "Crash on save", body: markedSteps, created_at: createdAt },
         ],
       },
     ])
@@ -1131,6 +1230,19 @@ describe("GitHub Delivery issue reads and issue creation", () => {
       githubExports.createIssue({ repoFullName: "owner/repo", title: "Crash on save" }, ctx)
     ).resolves.toEqual({ number: 2 })
     expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it("avoids an uncertain write if the issue lookup is incomplete", async () => {
+    const { request, ctx } = context(
+      Array.from({ length: 10 }, () => ({
+        data: [],
+        headers: { link: '<https://api.github.com/repositories/1/issues?page=2>; rel="next"' },
+      }))
+    )
+    await expect(
+      githubExports.createIssue({ repoFullName: "owner/repo", title: "Bug" }, ctx)
+    ).rejects.toThrow("Cannot verify earlier issue creation")
+    expect(request.mock.calls.every((call) => call[1].method === "GET")).toBe(true)
   })
 
   it("reads an issue and a pull request", async () => {

@@ -13,7 +13,7 @@ import {
   parseReplyTarget,
   sha256Hex,
   taskRef,
-  threadPrefix,
+  commandRevision,
 } from "./command-source"
 import type { Config } from "./config"
 import type { TaskResultV1 } from "./execute"
@@ -29,7 +29,7 @@ import {
   type StatusLine,
   type TaskState,
 } from "./messages"
-import type { ReplyEnvelopeV1, TrackingCancelEnvelopeV1 } from "./receive"
+import { threadDeliveries, type ReplyEnvelopeV1, type TrackingCancelEnvelopeV1 } from "./receive"
 import { authorizeAuthor, recheckSource } from "./recheck"
 import { updateTracking } from "./tracking"
 import { decideWrite, executeWrite, remoteUrl, replyAction, type ApprovedWrite } from "./write"
@@ -63,12 +63,8 @@ export async function threadStatus(
   threadNumber: number,
   ref?: string
 ): Promise<StatusLine[]> {
-  const prefix = threadPrefix(repository, threadNumber)
-  const rows = (
-    await ctx.bots.listDeliveries(run.runId, { triggerId: "execute", limit: 200 })
-  ).filter((row) => row.resource?.id.startsWith(prefix))
   const lines: StatusLine[] = []
-  for (const row of rows) {
+  for await (const row of threadDeliveries(ctx, run, repository, threadNumber)) {
     const rowRef = await taskRef(row.resource!.id)
     if (ref && rowRef !== ref) continue
     // One line per task: the newest version of a command is its status.
@@ -84,7 +80,7 @@ export async function threadStatus(
       state,
       ...(state === "completed" && result?.answerUrl ? { url: result.answerUrl } : {}),
     })
-    if (lines.length >= STATUS_LINES) break
+    if (ref || lines.length >= STATUS_LINES) break
   }
   return lines
 }
@@ -166,7 +162,7 @@ export async function replyToCommand(
     default:
       throw new Error("Unknown control reply")
   }
-  const rev = (await sha256Hex(target.sourceRevision)).slice(0, 8)
+  const rev = (await sha256Hex(commandRevision(target))).slice(0, 8)
   const markerId = `r-${target.sourceId}-${rev}-${reply.kind.replace(/_/g, "-")}`
   const marker = renderOutputMarker(MARKER_NAMESPACE, markerId)
   const body = renderBotComment(text, {

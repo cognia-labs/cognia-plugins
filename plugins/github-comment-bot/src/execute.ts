@@ -15,6 +15,7 @@ import { renderBotComment, renderOutputMarker, neutralizeMention } from "@cognia
 import { buildPrompt, parseAnswer, type AgentAnswer } from "./answer"
 import {
   commandEventId,
+  commandRevision,
   MARKER_NAMESPACE,
   parseCommandSource,
   sha256Hex,
@@ -92,7 +93,7 @@ export async function executeCommand(
     source.sourceId
   )
   const ref = await taskRef(resourceId)
-  const rev = (await sha256Hex(source.sourceRevision)).slice(0, 8)
+  const rev = (await sha256Hex(commandRevision(source))).slice(0, 8)
   const eventId = commandEventId(source)
   const identity = await readIdentity(reader)
   const trigger = resolveTrigger(config, identity)

@@ -64,6 +64,7 @@ export function fixture(
   } = {}
 ) {
   const github = fakeGithub()
+  github.items.set(8, { ...github.items.get(8), updated_at: new Date(NOW).toISOString() })
   const storage = memoryStorage()
   const step = memoizedStep()
   const request = jest.fn(routeFake(github))
@@ -131,16 +132,24 @@ export function fixture(
     listDeliveries: jest.fn(
       async (
         _runId: string,
-        query?: { triggerId?: string; status?: string[]; limit?: number; resourceId?: string }
+        query?: {
+          triggerId?: string
+          status?: string[]
+          limit?: number
+          resourceId?: string
+          resourceIdPrefix?: string
+          offset?: number
+        }
       ) =>
         deliveries
           .filter(
             (row) =>
               (!query?.triggerId || row.triggerId === query.triggerId) &&
               (!query?.status || query.status.includes(row.status)) &&
+              (!query?.resourceIdPrefix || row.resource?.id.startsWith(query.resourceIdPrefix)) &&
               (!query?.resourceId || row.resource?.id === query.resourceId)
           )
-          .slice(0, query?.limit ?? 50)
+          .slice(query?.offset ?? 0, (query?.offset ?? 0) + (query?.limit ?? 50))
           .map(({ payload: _payload, ...summary }) => summary)
     ),
     getRunResult: jest.fn(async (_runId: string, input: { runId: string }) =>
@@ -215,7 +224,12 @@ export function fixture(
   }
   const context = {
     pluginId: "github-comment-bot",
-    storage: { get: storage.get, set: storage.set },
+    storage: {
+      get: storage.get,
+      set: storage.set,
+      remove: storage.delete,
+      keys: async () => Array.from(storage.data.keys()),
+    },
     bots: {
       enqueue: mocks.enqueue,
       cancelResource: mocks.cancelResource,

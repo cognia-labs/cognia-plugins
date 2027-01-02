@@ -258,7 +258,7 @@ it("publishes only the exact approved patch and PR content", async () => {
     approvalId: "approval",
     snapshotId: "snapshot",
     message: "fix: resolve issue #7",
-    branch: expect.stringMatching(/^cognia\/github-devin\/issue-7-/),
+    branch: expect.stringMatching(/^codex\/github-devin\/issue-7-/),
   })
   expect(f.mocks.approval).toHaveBeenCalledWith(
     "publish",
@@ -333,6 +333,51 @@ it("delegates uncertain review recovery to the broker for exact verdict and inli
   expect((await executeWork(f.context, f.run, f.config)).output.status).toBe("published")
   expect(f.mocks.action).toHaveBeenCalledTimes(1)
 })
+it.each(["unreported", "failed", "passed"])(
+  "retains a real patch when the report denies changes and tests are %s",
+  async (verification) => {
+    const f = fixture("repair")
+    f.report.changesNeeded = false
+    if (verification === "unreported") f.report.tests = []
+    if (verification === "failed") f.report.tests[0].exitCode = 1
+    const result = await executeWork(f.context, f.run, f.config)
+    expect(result.output).toMatchObject({
+      status: "blocked",
+      snapshot: f.snapshot,
+      report: f.report,
+    })
+    expect(f.mocks.approval).not.toHaveBeenCalled()
+    expect(f.mocks.publish).not.toHaveBeenCalled()
+    expect(f.mocks.action).not.toHaveBeenCalled()
+  }
+)
+
+it("uses the Host publication namespace and the exact branch approved for the PR", async () => {
+  const f = fixture("repair")
+  await executeWork(f.context, f.run, f.config)
+  const branch = "codex/github-devin/pr-8-aaaaaaaaaaaa"
+  expect(f.mocks.approval).toHaveBeenCalledWith(
+    "publish",
+    expect.objectContaining({
+      detail: expect.objectContaining({
+        snapshot: f.snapshot,
+        publish: expect.objectContaining({ branch }),
+        approvedActions: [{ actionId: "openPr", input: expect.objectContaining({ head: branch }) }],
+      }),
+    })
+  )
+  expect(f.mocks.publish).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      branch,
+      snapshotId: f.snapshot.id,
+      approvalId: "approval",
+    })
+  )
+  expect(f.mocks.publish).toHaveBeenCalledTimes(1)
+  expect(f.mocks.action).toHaveBeenCalledTimes(1)
+})
+
 it("blocks repairs with absent/failing reported tests after two attempts", async () => {
   const f = fixture()
   f.report.tests[0].exitCode = 1

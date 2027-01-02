@@ -19,44 +19,43 @@ const SDK_STANDIN = {
   definePluginManifest: (manifest) => manifest,
 }
 
-/**
- * Bundle the entry. With `manifestBytes`, the entry's `../plugin.json` import
- * resolves to those bytes instead of the file on disk, so the bundle embeds
- * the manifest this build is about to write.
- */
-async function bundle(manifestBytes) {
+const buildOptions = {
+  absWorkingDir: pluginRoot,
+  bundle: true,
+  platform: "neutral",
+  target: "es2022",
+  minifyWhitespace: true,
+  write: false,
+}
+
+async function bundle(botKit, manifestBytes) {
   const manifestPath = join(pluginRoot, "plugin.json")
   const result = await build({
-    // Source-path comments in the bundle are relative to this; pin it so the
-    // output does not depend on where the build was launched from.
-    absWorkingDir: pluginRoot,
+    ...buildOptions,
     entryPoints: [join(pluginRoot, "src/index.ts")],
-    bundle: true,
     format: "cjs",
-    platform: "neutral",
-    target: "es2022",
+    tsconfigRaw: { compilerOptions: { target: "ES2022", useDefineForClassFields: true } },
     external: ["@cognia/plugin-sdk"],
-    write: false,
-    plugins: manifestBytes
-      ? [
-          {
-            name: "generated-manifest",
-            setup(pluginBuild) {
-              // Non-file namespaces preserve their path verbatim in esbuild's
-              // output comments. Keep this virtual ID independent of checkout.
-              pluginBuild.onResolve({ filter: /^\.\.\/plugin\.json$/ }, (args) =>
-                resolve(args.resolveDir, args.path) === manifestPath
-                  ? { path: "plugin.json", namespace: "generated-manifest" }
-                  : undefined
-              )
-              pluginBuild.onLoad({ filter: /.*/, namespace: "generated-manifest" }, () => ({
-                contents: manifestBytes,
-                loader: "json",
-              }))
-            },
-          },
-        ]
-      : [],
+    plugins: [
+      {
+        name: "bot-inputs",
+        setup(api) {
+          api.onResolve({ filter: /^@cognia\/github-bot-kit$/ }, () => ({
+            path: "github-bot-kit",
+            namespace: "bot-kit",
+          }))
+          api.onLoad({ filter: /.*/, namespace: "bot-kit" }, () => ({
+            contents: botKit,
+            loader: "js",
+          }))
+          if (manifestBytes) {
+            api.onLoad({ filter: /plugin\.json$/ }, ({ path }) =>
+              path === manifestPath ? { contents: manifestBytes, loader: "json" } : undefined
+            )
+          }
+        },
+      },
+    ],
   })
   return result.outputFiles[0].contents
 }
@@ -85,9 +84,16 @@ export function evaluateBundle(code) {
  */
 export async function buildPlugin({ outputDirectory = pluginRoot, pack = false } = {}) {
   const manifestPath = join(outputDirectory, "plugin.json")
-  const first = evaluateBundle(await bundle())
+  // Keep the same ESM boundary for workspace sources and the packaged authoring kit.
+  const kit = await build({
+    ...buildOptions,
+    entryPoints: ["@cognia/github-bot-kit"],
+    format: "esm",
+  })
+  const botKit = kit.outputFiles[0].contents
+  const first = evaluateBundle(await bundle(botKit))
   const manifestBytes = Buffer.from(`${JSON.stringify(first.manifest, null, 2)}\n`)
-  const code = await bundle(manifestBytes)
+  const code = await bundle(botKit, manifestBytes)
   await mkdir(outputDirectory, { recursive: true })
   await writeFile(manifestPath, manifestBytes)
   const entryPath = join(outputDirectory, "dist/index.js")

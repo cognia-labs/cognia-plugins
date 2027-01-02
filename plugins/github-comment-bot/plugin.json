@@ -2,7 +2,7 @@
   "id": "github-comment-bot",
   "name": "GitHub Comment Bot",
   "nameKey": "manifest.name",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "icon": "assets/icon.png",
   "type": "frontend",
   "description": "Answer allowlisted collaborators' @-mention commands in GitHub issue and pull request comments with a read-only agent: questions, comment reviews, status, cancel and help.",
@@ -17,7 +17,9 @@
   "dependencies": {
     "github-delivery": ">=3.0.0"
   },
-  "capabilities": ["bot"],
+  "capabilities": [
+    "bot"
+  ],
   "permissions": [
     "integrations:read",
     "integrations:execute",
@@ -177,7 +179,8 @@
             "pull_request_review_comment.created",
             "pull_request_review_comment.edited",
             "pull_request_review_comment.deleted",
-            "pull_request_review.submitted"
+            "pull_request_review.submitted",
+            "pull_request_review.edited"
           ],
           "concurrencyKey": "github-cmd-receive",
           "conditions": {
@@ -245,7 +248,10 @@
       "configSchema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["repository", "allowedAuthorIds"],
+        "required": [
+          "repository",
+          "allowedAuthorIds"
+        ],
         "properties": {
           "repository": {
             "type": "string",
@@ -272,7 +278,10 @@
           "publicationMode": {
             "type": "string",
             "title": "Publication mode",
-            "enum": ["automatic", "approval"],
+            "enum": [
+              "automatic",
+              "approval"
+            ],
             "default": "automatic",
             "description": "Automatic publishes answers under an explicit host policy grant; approval asks a person before every reply."
           },

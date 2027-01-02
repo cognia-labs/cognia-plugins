@@ -8,7 +8,7 @@
     "name": "Cognia Official",
     "publicKey": "HywtZKOopAEuRqZGzXIfdqo9ID/FfBgXFvKIj9TF4N0="
   },
-  "version": "3.0.1",
+  "version": "3.0.2",
   "icon": "assets/icon.png",
   "engines": {
     "cognia": ">=0.1.0"
@@ -94,7 +94,6 @@
           "type": "personal-access-token",
           "label": "Personal access token (advanced)",
           "providerId": "github-pat",
-          "scopes": ["repo"],
           "configSchema": {
             "type": "object",
             "required": ["token", "accountLabel"],
@@ -299,6 +298,11 @@
           "resourceKinds": ["repository"]
         },
         {
+          "id": "pull_request_review.edited",
+          "label": "pull_request_review.edited",
+          "resourceKinds": ["repository"]
+        },
+        {
           "id": "pull_request_review_comment.created",
           "label": "pull_request_review_comment.created",
           "resourceKinds": ["repository"]
@@ -398,6 +402,7 @@
             "pull_request.assigned",
             "pull_request.unassigned",
             "pull_request_review.submitted",
+            "pull_request_review.edited",
             "pull_request_review_comment.created",
             "pull_request_review_comment.edited",
             "pull_request_review_comment.deleted"

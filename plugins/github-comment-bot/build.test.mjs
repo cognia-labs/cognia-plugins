@@ -43,11 +43,22 @@ test("the install ZIP carries a CommonJS entry that only needs the host-shared S
     const entry = await archive.file(manifest.main).async("string")
     assert.equal(entry, await readFile(entryPath, "utf8"))
     assert.ok(!entry.includes(pluginRoot), "install bundle must not embed the checkout path")
+    assert.ok(
+      !/^\/\/ .*?(?:node_modules|packages\/github-bot-kit)\//m.test(entry),
+      "the bundle must not disclose dependency source paths"
+    )
     // evaluateBundle throws for any require but `@cognia/plugin-sdk`.
     const pluginModule = evaluateBundle(entry)
     assert.deepEqual(JSON.parse(JSON.stringify(pluginModule.default.manifest)), manifest)
     assert.equal(typeof pluginModule.githubCommentBot, "function")
     assert.equal(typeof pluginModule.default.activate, "function")
+    assert.equal(typeof pluginModule.createGithubCommentBot, "function")
+    const reason = new Error("cancelled before any external work")
+    const run = { signal: AbortSignal.abort(reason) }
+    pluginModule.default.activate({})
+    await assert.rejects(pluginModule.githubCommentBot(run), (error) => error === reason)
+    pluginModule.default.deactivate()
+    await assert.rejects(async () => pluginModule.githubCommentBot(run), /is not active/)
 
     await buildPlugin({ outputDirectory, pack: true })
     assert.deepEqual(await readFile(archivePath), archiveBytes)
@@ -60,10 +71,10 @@ test("the committed install ZIP matches a fresh build", async () => {
   const outputDirectory = await mkdtemp(join(tmpdir(), "cognia-comment-plugin-"))
   try {
     const { archivePath } = await buildPlugin({ outputDirectory, pack: true })
-    const fresh = await JSZip.loadAsync(await readFile(archivePath))
-    const committed = await JSZip.loadAsync(
-      await readFile(join(pluginRoot, "github-comment-bot.zip"))
-    )
+    const freshBytes = await readFile(archivePath)
+    const committedBytes = await readFile(join(pluginRoot, "github-comment-bot.zip"))
+    const fresh = await JSZip.loadAsync(freshBytes)
+    const committed = await JSZip.loadAsync(committedBytes)
     assert.deepEqual(Object.keys(committed.files).sort(), Object.keys(fresh.files).sort())
     assert.deepEqual(
       await committed.file("assets/icon.png").async("nodebuffer"),
@@ -80,6 +91,10 @@ test("the committed install ZIP matches a fresh build", async () => {
         `${name} in github-comment-bot.zip is stale; run pnpm --dir plugins/github-comment-bot pack:plugin`
       )
     }
+    assert.ok(
+      committedBytes.equals(freshBytes),
+      "the committed ZIP must be byte-identical to a new build"
+    )
   } finally {
     await rm(outputDirectory, { recursive: true, force: true })
   }

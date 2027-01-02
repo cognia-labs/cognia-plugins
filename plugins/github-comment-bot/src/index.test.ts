@@ -68,3 +68,8 @@ it("runs the handler only while active", async () => {
   await plugin.deactivate?.(f.context)
   await expect(githubCommentBot(f.run)).rejects.toThrow("not active")
 })
+
+it("receives edits to submitted reviews on the same serialized webhook trigger", () => {
+  const trigger = githubCommentBotDef.triggers.find((entry) => entry.id === "github")
+  expect(trigger?.types).toContain("pull_request_review.edited")
+})

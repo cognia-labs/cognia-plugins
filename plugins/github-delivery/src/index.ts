@@ -52,14 +52,28 @@ type GithubRequestContext = Pick<
   "authenticatedRequest" | "apiBaseUrl"
 >
 
-function errorCategory(status: number, headers: Record<string, string>): GithubErrorCategory {
+type GithubResponse<T = unknown> = { status: number; headers: Record<string, string>; data: T }
+
+function errorCategory({ status, headers, data }: GithubResponse): GithubErrorCategory {
   if (status === 401) return "authentication"
-  if (status === 403 && headers["x-ratelimit-remaining"] !== "0") return "permission"
-  if (status === 429 || headers["x-ratelimit-remaining"] === "0") return "rate_limit"
+  if (
+    status === 429 ||
+    headers["x-ratelimit-remaining"] === "0" ||
+    (status === 403 &&
+      (headers["retry-after"] || /\brate limit\b/i.test(messageFromData(data) ?? "")))
+  )
+    return "rate_limit"
+  if (status === 403) return "permission"
   if (status === 409) return "conflict"
   if (status === 400 || status === 422) return "validation"
   if (status >= 500) return "transient"
   return "permanent"
+}
+
+function canTryUserEndpoint(response: GithubResponse): boolean {
+  return (
+    (response.status === 403 || response.status === 404) && errorCategory(response) !== "rate_limit"
+  )
 }
 
 function messageFromData(data: unknown): string | undefined {
@@ -85,7 +99,7 @@ async function githubRequest<T>(
   path: string,
   method = "GET",
   body?: unknown
-): Promise<{ data: T; headers: Record<string, string> }> {
+): Promise<GithubResponse<T>> {
   // ADR-0176. The account names its own deployment: a GitHub Enterprise
   // installation is not on api.github.com, and sending its requests there
   // fails as "not found" against a server that has never heard of it.
@@ -107,13 +121,9 @@ async function githubRequest<T>(
  * must report its own status: probing another URL to produce the error lost
  * the page's failure whenever the probe succeeded.
  */
-function assertGithubSuccess(response: {
-  status: number
-  headers: Record<string, string>
-  data: unknown
-}): void {
+function assertGithubSuccess(response: GithubResponse): void {
   if (response.status >= 200 && response.status < 300) return
-  const category = errorCategory(response.status, response.headers)
+  const category = errorCategory(response)
   const detail = messageFromData(response.data)
   throw new GithubIntegrationError(
     detail
@@ -197,7 +207,7 @@ async function fetchRepositoryPage(
       `${apiOrigin(context)}/installation/repositories?per_page=${perPage}&page=${page}`,
       { headers }
     )
-    const patFallback = mode === undefined && (response.status === 403 || response.status === 404)
+    const patFallback = mode === undefined && canTryUserEndpoint(response)
     if (!patFallback) {
       assertGithubSuccess(response)
       return {
@@ -324,22 +334,35 @@ export const checkGithubHealth: IntegrationAccountStatusProvider = async (contex
   }>(`${apiOrigin(context)}/installation`, {
     headers: { accept: "application/vnd.github+json", "x-github-api-version": API_VERSION },
   })
-  if (response.status === 403 || response.status === 404) {
-    const pat = await githubRequest<{ login?: string }>(context, "/user")
+  if (canTryUserEndpoint(response)) {
+    const pat = await githubRequest<{ id?: unknown; login?: unknown }>(context, "/user")
+    if (
+      typeof pat.data?.id !== "number" ||
+      !Number.isSafeInteger(pat.data.id) ||
+      pat.data.id <= 0 ||
+      typeof pat.data.login !== "string" ||
+      !pat.data.login.trim()
+    )
+      throw new GithubIntegrationError(
+        "GitHub did not return an authenticated user identity",
+        "validation",
+        pat.status,
+        pat.headers["x-github-request-id"]
+      )
+    const checkedAt = new Date().toISOString()
     return {
       health: "healthy",
-      checkedAt: new Date().toISOString(),
-      lastHealthyAt: new Date().toISOString(),
-      requiredPermissions: ["repo"],
-      grantedPermissions: (pat.headers["x-oauth-scopes"] ?? "")
-        .split(",")
+      checkedAt,
+      lastHealthyAt: checkedAt,
+      grantedPermissions: pat.headers["x-oauth-scopes"]
+        ?.split(",")
         .map((scope) => scope.trim())
         .filter(Boolean),
       rateLimit: rateLimit(pat.headers),
     }
   }
   if (response.status < 200 || response.status >= 300) {
-    const category = errorCategory(response.status, response.headers)
+    const category = errorCategory(response)
     throw new GithubIntegrationError(
       messageFromData(response.data) ?? `GitHub health check failed with status ${response.status}`,
       category,
@@ -738,33 +761,35 @@ async function readAllPages<T>(
   return { items, truncated: true }
 }
 
-/**
- * Open an issue. A write, so it waits in the approval queue like every other.
- *
- * A retry after a lost response (a 502 from GitHub after it created the issue)
- * must not open a second one: before POSTing, the newest issues are checked
- * for one with exactly this title and body opened in the last few minutes, and
- * that one is returned instead.
- */
 export const createIssue: IntegrationActionHandler = async (input, context) => {
   const repository = repo(input)
   const title = requiredString(input, "title")
   const body = typeof input.body === "string" ? input.body : ""
-  const recent = await githubRequest<
-    Array<{ title?: string; body?: string | null; created_at?: string; pull_request?: unknown }>
-  >(context, `/repos/${repository}/issues?state=all&sort=created&direction=desc&per_page=30`)
-  const cutoff = Date.now() - CREATE_ISSUE_RECOVERY_MS
-  const existing = recent.data.find(
-    (issue) =>
-      !issue.pull_request &&
-      issue.title === title &&
-      (issue.body ?? "") === body &&
-      Date.parse(issue.created_at ?? "") >= cutoff
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(context.jobId))
+  const token = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("")
+  const marker = `<!-- cognia-issue:v1:${token} -->`
+  const markedBody = body ? `${body}\n\n${marker}` : marker
+  const since = encodeURIComponent(new Date(Date.now() - CREATE_ISSUE_RECOVERY_MS).toISOString())
+  const { items, truncated } = await readAllPages<{
+    number: number
+    body?: string | null
+    pull_request?: unknown
+  }>(
+    context,
+    `/repos/${repository}/issues?state=all&sort=created&direction=asc&since=${since}`,
+    (data) => {
+      if (!Array.isArray(data)) throw new Error("Invalid issue lookup result")
+      return data
+    }
   )
+  const existing = items.find((issue) => !issue.pull_request && issue.body?.includes(marker))
   if (existing) return existing
+  if (truncated) throw new Error("Cannot verify earlier issue creation: too many recent issues")
   return actionRequest(context, input, "/issues", "POST", {
     title,
-    ...(body ? { body } : {}),
+    body: markedBody,
     ...(Array.isArray(input.labels) ? { labels: input.labels } : {}),
     ...(Array.isArray(input.assignees) ? { assignees: input.assignees } : {}),
     ...(typeof input.milestone === "number" ? { milestone: input.milestone } : {}),
@@ -1166,6 +1191,7 @@ const repositoryEvents = [
   "workflow_run.completed",
   "workflow_job.completed",
   "pull_request_review.submitted",
+  "pull_request_review.edited",
   "pull_request_review_comment.created",
   "pull_request_review_comment.edited",
   "pull_request_review_comment.deleted",
@@ -1255,7 +1281,6 @@ export const githubIntegration: PluginIntegrationDef = {
       type: "personal-access-token",
       label: "Personal access token (advanced)",
       providerId: "github-pat",
-      scopes: ["repo"],
       configSchema: {
         type: "object",
         required: ["token", "accountLabel"],

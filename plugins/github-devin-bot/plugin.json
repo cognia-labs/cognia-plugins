@@ -2,7 +2,7 @@
   "id": "github-devin-bot",
   "name": "GitHub Devin Bot",
   "nameKey": "manifest.name",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "icon": "assets/icon.png",
   "type": "frontend",
   "description": "A github.com repository maintenance Bot powered by Devin SWE-2, with configurable execution and publication approval. GitHub Enterprise Server is not supported yet.",
@@ -17,7 +17,9 @@
   "dependencies": {
     "github-delivery": ">=3.0.0"
   },
-  "capabilities": ["bot"],
+  "capabilities": [
+    "bot"
+  ],
   "permissions": [
     "integrations:execute",
     "agent:control",
@@ -109,7 +111,9 @@
                 "description": "Comma-separated item numbers"
               }
             },
-            "required": ["numbers"]
+            "required": [
+              "numbers"
+            ]
           }
         },
         {
@@ -129,7 +133,10 @@
             "integration": "github"
           }
         ],
-        "integrationActions": ["github.openPr", "github.reviewPr"]
+        "integrationActions": [
+          "github.openPr",
+          "github.reviewPr"
+        ]
       },
       "policy": {
         "maxAuthority": "bypassPermissions",
@@ -141,7 +148,9 @@
       "configSchema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["repository"],
+        "required": [
+          "repository"
+        ],
         "properties": {
           "repository": {
             "type": "string",
@@ -152,20 +161,30 @@
           "model": {
             "type": "string",
             "title": "Devin model",
-            "enum": ["swe-2-medium", "swe-2-high", "swe-2-max"],
+            "enum": [
+              "swe-2-medium",
+              "swe-2-high",
+              "swe-2-max"
+            ],
             "default": "swe-2-medium"
           },
           "executionMode": {
             "type": "string",
             "title": "Execution mode",
-            "enum": ["approval", "unattended"],
+            "enum": [
+              "approval",
+              "unattended"
+            ],
             "default": "approval",
             "description": "Unattended execution requires an explicit host grant for automatic command execution."
           },
           "publicationMode": {
             "type": "string",
             "title": "Publication mode",
-            "enum": ["approval", "automatic"],
+            "enum": [
+              "approval",
+              "automatic"
+            ],
             "default": "approval",
             "description": "Automatic publication requires an explicit host policy grant. No mode merges pull requests."
           },

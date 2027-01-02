@@ -45,7 +45,7 @@ export interface RawCommandComment {
   id: number
   body: string
   createdAt: string
-  /** The version: `updated_at` for comments, `submitted_at` for a review. */
+  /** GitHub preserves `submitted_at` when a review body is edited. */
   revision: string
   user: GithubActor
   url?: string
@@ -67,6 +67,8 @@ export interface CommandSourceV1 {
   sourceRevision: string
   sourceCreatedAt: string
   sourceBodyHash: string
+  /** Increments when edits share a timestamp, including a return to an earlier body. */
+  sourceSequence?: number
   sourceUrl?: string
   actor: GithubActor
   verb: CommandVerb
@@ -234,8 +236,29 @@ export function threadPrefix(repository: string, threadNumber: number): string {
   return `${repository.toLowerCase()}#${threadNumber}:`
 }
 
+export function commandRevision(source: ReplyTarget): string {
+  if (source.sourceSequence !== undefined)
+    return `${source.sourceRevision}:${source.sourceBodyHash}:${source.sourceSequence}`
+  // Retain the publication identity of work queued before edit sequences existed.
+  return source.sourceKind === "review"
+    ? `${source.sourceRevision}:${source.sourceBodyHash}`
+    : source.sourceRevision
+}
+
 export function commandEventId(source: CommandSourceV1): string {
-  return `gh-cmd:${source.repositoryId}:${source.sourceKind}:${source.sourceId}:${source.sourceRevision}`
+  return `gh-cmd:${source.repositoryId}:${source.sourceKind}:${source.sourceId}:${commandRevision(source)}`
+}
+
+export function deliveryVersion(eventId: string, repositoryId: string, raw: RawCommandComment) {
+  const id = eventId.replace(/^bev_bot_/, "")
+  const prefix = `${repositoryId}:${raw.sourceKind}:${raw.id}:`
+  const key = id.startsWith("gh-cmd-reply:") ? "gh-cmd-reply:" : "gh-cmd:"
+  if (!id.startsWith(key + prefix)) return undefined
+  const suffix = id.slice((key + prefix).length)
+  const revision = key === "gh-cmd-reply:" ? suffix.slice(0, suffix.lastIndexOf(":")) : suffix
+  const parsed = /^(.+?)(?::([a-f0-9]{64})(?::(\d+))?)?$/.exec(revision)
+  if (!parsed || !Number.isFinite(Date.parse(parsed[1]))) return undefined
+  return { revision: parsed[1], bodyHash: parsed[2], sequence: Number(parsed[3] ?? 0) }
 }
 
 export async function sha256Hex(text: string): Promise<string> {
@@ -257,26 +280,14 @@ export async function toCommandSource(
   raw: RawCommandComment & { threadKind: ThreadKind },
   repository: { id: string; fullName: string },
   ingress: CommandSourceV1["ingress"],
-  parsed: Extract<ParsedCommand, { kind: "command" }>
+  parsed: Extract<ParsedCommand, { kind: "command" }>,
+  version?: { bodyHash: string; sequence: number }
 ): Promise<CommandSourceV1> {
   return {
-    schemaVersion: 1,
-    ingress,
-    repositoryId: repository.id,
-    repository: repository.fullName,
-    threadKind: raw.threadKind,
-    threadNumber: raw.threadNumber,
-    sourceKind: raw.sourceKind,
-    sourceId: String(raw.id),
-    sourceRevision: raw.revision,
-    sourceCreatedAt: raw.createdAt,
-    sourceBodyHash: await sha256Hex(raw.body),
-    ...(raw.url ? { sourceUrl: raw.url } : {}),
-    actor: raw.user,
+    ...(await toReplyTarget(raw, repository, ingress, version)),
     verb: parsed.verb as CommandVerb,
     request: parsed.args,
     aliased: parsed.aliased,
-    ...(raw.review ? { review: raw.review } : {}),
   }
 }
 
@@ -300,6 +311,8 @@ export function parseCommandSource(value: unknown, repository: string): CommandS
     !/^[1-9][0-9]*$/.test(source.sourceId) ||
     typeof source.sourceRevision !== "string" ||
     typeof source.sourceBodyHash !== "string" ||
+    (source.sourceSequence !== undefined &&
+      (!Number.isSafeInteger(source.sourceSequence) || source.sourceSequence < 0)) ||
     !source.actor ||
     typeof source.actor.id !== "number" ||
     typeof source.actor.login !== "string" ||
@@ -321,7 +334,8 @@ export function replyTargetOf(source: CommandSourceV1): ReplyTarget {
 export async function toReplyTarget(
   raw: RawCommandComment & { threadKind: ThreadKind },
   repository: { id: string; fullName: string },
-  ingress: CommandSourceV1["ingress"]
+  ingress: CommandSourceV1["ingress"],
+  version?: { bodyHash: string; sequence: number }
 ): Promise<ReplyTarget> {
   return {
     schemaVersion: 1,
@@ -334,7 +348,8 @@ export async function toReplyTarget(
     sourceId: String(raw.id),
     sourceRevision: raw.revision,
     sourceCreatedAt: raw.createdAt,
-    sourceBodyHash: await sha256Hex(raw.body),
+    sourceBodyHash: version?.bodyHash ?? (await sha256Hex(raw.body)),
+    ...(version ? { sourceSequence: version.sequence } : {}),
     ...(raw.url ? { sourceUrl: raw.url } : {}),
     actor: raw.user,
     ...(raw.review ? { review: raw.review } : {}),

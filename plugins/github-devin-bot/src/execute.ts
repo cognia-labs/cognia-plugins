@@ -10,8 +10,7 @@ import {
 } from "@cognia/github-bot-kit"
 import { GITHUB_SLOT, parseWork, workId, type Work } from "./github"
 
-/** Branches the Bot publishes; one namespace per product, never a vendor's. */
-export const PUBLICATION_BRANCH_PREFIX = "cognia/github-devin/"
+export const PUBLICATION_BRANCH_PREFIX = "codex/github-devin/"
 
 export interface AgentReport {
   summary: string
@@ -294,13 +293,13 @@ export async function executeWork(ctx: PluginContext, run: BotRunContextV1, conf
   const hasChanges = snapshot.files.length > 0 || Boolean(snapshot.diff.trim())
   if (work.mode === "review" && hasChanges)
     throw new Error("Review unexpectedly modified the checkout; publication blocked")
-  if (
-    work.mode !== "review" &&
-    report.changesNeeded &&
-    (!report.tests.length || report.tests.some((test) => test.exitCode !== 0))
-  ) {
+  const undeclaredChanges = hasChanges && !report.changesNeeded
+  const verified = report.tests.length > 0 && report.tests.every((test) => test.exitCode === 0)
+  if (work.mode !== "review" && (undeclaredChanges || (report.changesNeeded && !verified))) {
     return {
-      summary: "Repair attempts exhausted; verification is incomplete",
+      summary: undeclaredChanges
+        ? "Patch retained because the report says no changes were needed"
+        : "Repair attempts exhausted; verification is incomplete",
       output: {
         status: "blocked",
         snapshot,

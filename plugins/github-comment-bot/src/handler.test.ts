@@ -154,3 +154,16 @@ it("refuses a second installation answering the same trigger in the same reposit
     output: { status: "needs_setup", reasonCode: "trigger_conflict" },
   })
 })
+
+it("prunes only expired command versions scoped to this installation on a successful scan", async () => {
+  const f = fixture({ triggerId: "poll", source: "schedule" })
+  const prefix = "seen:v1:" + f.run.installationId + ":"
+  const old = new Date(NOW - 9 * 86400_000).toISOString()
+  f.storage.data.set(prefix + "old", old)
+  f.storage.data.set(prefix + "new", new Date(NOW).toISOString())
+  f.storage.data.set("seen:v1:other:old", old)
+  await receiveCommands(f.context, f.run, f.config, f.now)
+  expect(f.storage.data.has(prefix + "old")).toBe(false)
+  expect(f.storage.data.has(prefix + "new")).toBe(true)
+  expect(f.storage.data.has("seen:v1:other:old")).toBe(true)
+})

@@ -103,20 +103,43 @@ async function recoverPublication(
 
 /** Delivery insertion is durable and idempotent; the short poll never parks on an approval. */
 async function enqueue(ctx: PluginContext, run: BotRunContextV1, work: Work) {
-  const key = `dispatched:v1:${run.installationId}:${workId(work)}`
-  if (await ctx.storage.get<boolean>(key)) return 0
-  await ctx.bots.enqueue(run.runId, {
+  const id = workId(work)
+  const key = `dispatched:v1:${run.installationId}:${id}`
+  const prior = await ctx.storage.get<string | true>(key)
+  run.signal.throwIfAborted()
+  const resource = resourceId(work.repository, work.number)
+  if (prior) {
+    if (run.event.triggerId !== "backfill") return 0
+    const limit = 200
+    let firstId: string | undefined
+    for (let offset = 0; ; offset += limit) {
+      const query = { resourceId: resource, triggerId: "work", limit, offset }
+      const deliveries = await ctx.bots.listDeliveries(run.runId, query)
+      run.signal.throwIfAborted()
+      const previous = deliveries.find((row) =>
+        prior === true ? row.eventId.endsWith(`_${id}`) : row.id === prior
+      )
+      if (previous) {
+        if (previous.status !== "dismissed") return 0
+        break
+      }
+      if (deliveries.length < limit || deliveries[0].id === firstId)
+        throw new Error(`Cannot verify the previous delivery for ${resource}`)
+      firstId = deliveries[0].id
+    }
+  }
+  const { deliveryId } = await ctx.bots.enqueue(run.runId, {
     triggerId: "work",
-    eventId: workId(work),
+    eventId: prior ? `${id}/backfill/${run.event.deliveryId}` : id,
     type: "github-devin.work",
     payload: work,
     resource: {
       kind: work.kind === "pr" ? "pull_request" : "issue",
-      id: resourceId(work.repository, work.number),
+      id: resource,
       scope: work.repository,
     },
   })
-  await ctx.storage.set(key, true)
+  await ctx.storage.set(key, deliveryId)
   return 1
 }
 
@@ -236,7 +259,7 @@ export async function monitor(
   const watermark = installation.activatedAt ?? now()
   const cursor: MonitorCursor =
     previous?.version === 1
-      ? previous
+      ? { ...previous }
       : {
           version: 1,
           watermark,
@@ -285,69 +308,76 @@ export async function monitor(
     }
   }
   const api = githubReader(ctx, { runId: run.runId, slotId: GITHUB_SLOT }, config.repository, now)
-  const scanAt = now()
-  try {
-    const items = await run.step.run("read-changes", async () => {
-      if (backfill)
-        return Promise.all((selected as number[]).map((number) => api.item(number, "issue")))
-      if (run.event.source === "integration") {
-        const payload = run.event.payload as {
-          repository?: { full_name?: string }
-          issue?: Item
-          pull_request?: Item
-          check_run?: { head_sha?: string; pull_requests?: { number: number }[] }
-          workflow_run?: WorkflowRun
+  const readSelected = async () => {
+    if (backfill)
+      return Promise.all((selected as number[]).map((number) => api.item(number, "issue")))
+    const payload = run.event.payload as {
+      repository?: { full_name?: string }
+      issue?: Item
+      pull_request?: Item
+      check_run?: { head_sha?: string; pull_requests?: { number: number }[] }
+      workflow_run?: WorkflowRun
+    }
+    if (payload.repository?.full_name?.toLowerCase() !== config.repository.toLowerCase()) return []
+    if (run.event.provenance.selfProduced) {
+      const sha = payload.check_run?.head_sha ?? payload.workflow_run?.head_sha
+      const numbers = payload.check_run?.pull_requests ?? payload.workflow_run?.pull_requests ?? []
+      if (!["check_run.completed", "workflow_run.completed"].includes(run.event.type) || !sha)
+        return []
+      const correlated: Item[] = []
+      for (const { number } of numbers) {
+        const current = await api.item(number, "pr")
+        const produced = await recoverPublication(
+          ctx,
+          run,
+          config,
+          current,
+          installation.publications ?? []
+        )
+        if (produced?.headSha === sha && produced.sourceRunId) {
+          if (current.head?.sha === sha) correlated.push(current)
         }
-        if (payload.repository?.full_name?.toLowerCase() !== config.repository.toLowerCase())
-          return []
-        if (run.event.provenance.selfProduced) {
-          const sha = payload.check_run?.head_sha ?? payload.workflow_run?.head_sha
-          const numbers =
-            payload.check_run?.pull_requests ?? payload.workflow_run?.pull_requests ?? []
-          if (!["check_run.completed", "workflow_run.completed"].includes(run.event.type) || !sha)
-            return []
-          const correlated: Item[] = []
-          for (const { number } of numbers) {
-            const current = await api.item(number, "pr")
-            const produced = await recoverPublication(
-              ctx,
-              run,
-              config,
-              current,
-              installation.publications ?? []
-            )
-            if (produced?.headSha === sha && produced.sourceRunId) {
-              if (current.head?.sha === sha) correlated.push(current)
-            }
-          }
-          return correlated
-        }
-        if (payload.issue) return [await api.item(payload.issue.number, "issue")]
-        if (payload.pull_request) return [await api.item(payload.pull_request.number, "pr")]
-        const numbers =
-          payload.check_run?.pull_requests?.map((pr) => pr.number) ??
-          payload.workflow_run?.pull_requests?.map((pr) => pr.number) ??
-          []
-        return Promise.all(numbers.map((number) => api.item(number, "pr")))
       }
+      return correlated
+    }
+    if (payload.issue) return [await api.item(payload.issue.number, "issue")]
+    if (payload.pull_request) return [await api.item(payload.pull_request.number, "pr")]
+    const numbers =
+      payload.check_run?.pull_requests?.map((pr) => pr.number) ??
+      payload.workflow_run?.pull_requests?.map((pr) => pr.number) ??
+      []
+    return Promise.all(numbers.map((number) => api.item(number, "pr")))
+  }
+  try {
+    const { items, scanAt, pullsEtag } = await run.step.run("read-change-window", async () => {
+      const scanAt = now()
+      if (backfill || run.event.source === "integration")
+        return { items: await readSelected(), scanAt, pullsEtag: undefined }
+
       const issues = await api.pages<Item>(
         `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(cursor.since)}`
       )
-      const response = await api.request<Item[]>(
-        "/pulls?state=open&sort=updated&direction=desc&per_page=100&page=1",
-        cursor.pullsEtag
-      )
-      if (response.status !== 304) {
-        if (!Array.isArray(response.data)) throw new Error("Invalid GitHub pull request collection")
-        cursor.pulls = /rel="next"/.test(response.headers.link ?? "")
-          ? await api.pages<Item>("/pulls?state=open&sort=updated&direction=desc")
-          : response.data
-        cursor.pullsEtag = response.headers.etag
-      }
-      // CI does not update issue.updated_at. Inspect cached open heads even on HTTP 304.
       const merged = new Map(issues.map((item) => [item.number, item]))
-      for (const pr of cursor.pulls) merged.set(pr.number, pr)
-      return Array.from(merged.values())
+      // A first-page validator cannot certify an unseen second page.
+      let etag = cursor.pulls.length < 100 ? cursor.pullsEtag : undefined
+      for (let page = 1; ; page++) {
+        const response = await api.request<Item[]>(
+          `/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`,
+          etag
+        )
+        const pulls = response.status === 304 ? cursor.pulls : response.data
+        if (!Array.isArray(pulls)) throw new Error("Invalid GitHub pull request collection")
+        for (const pr of pulls) {
+          if (merged.get(pr.number)?.state !== "closed") merged.set(pr.number, pr)
+        }
+        if (response.status === 304) break
+        if (!/rel="next"/.test(response.headers.link ?? "")) {
+          etag = page === 1 && pulls.length < 100 ? response.headers.etag : undefined
+          break
+        }
+        etag = undefined
+      }
+      return { items: Array.from(merged.values()), scanAt, pullsEtag: etag }
     })
     let dispatched = 0
     for (const item of items) {
@@ -358,6 +388,8 @@ export async function monitor(
     }
     // Commit a cursor only after every delivery insertion succeeds. A failed scan replays safely.
     if (!backfill && run.event.source !== "integration") {
+      cursor.pulls = items.filter((item) => item.head && item.state === "open")
+      cursor.pullsEtag = pullsEtag
       cursor.since = new Date(Math.max(cursor.watermark, scanAt - 1000)).toISOString()
       cursor.lastScanAt = scanAt
     }

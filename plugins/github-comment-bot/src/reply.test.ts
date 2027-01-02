@@ -178,3 +178,23 @@ it("moves cancelled work's tracking comments to cancelled", async () => {
     "cancelled"
   )
 })
+
+it("resolves a named status beyond the first thread page", async () => {
+  const f = fixture()
+  const resourceId = REPOSITORY + "#7:issue_comment:1"
+  for (let i = 1; i <= 401; ++i)
+    await f.mocks.enqueue("run", {
+      eventId: String(i),
+      triggerId: "execute",
+      type: "github-command.execute",
+      payload: {},
+      resource: {
+        id: REPOSITORY + (i <= 201 ? "#7" : "#8") + ":issue_comment:" + i,
+        kind: "github_command",
+      },
+    })
+  const ref = await taskRef(resourceId)
+  expect(await threadStatus(f.context, f.run, REPOSITORY, 7, ref)).toEqual([
+    { ref, state: "queued" },
+  ])
+})
