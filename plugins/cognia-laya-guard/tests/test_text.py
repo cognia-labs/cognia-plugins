@@ -55,7 +55,7 @@ def reset_text():
     runtime.set_host_call_handler(None)
     main._TEXT.clear()
     main._TEXT.update(main.TEXT_DEFAULTS)
-    main._TEXT_STATE.update({"locale": None, "checkedAt": None})
+    main._TEXT_STATE.update({"locale": None, "checkedAt": None, "missing": ()})
 
 
 def _attach(host):
@@ -128,6 +128,33 @@ def test_a_key_the_host_cannot_resolve_keeps_its_english_default():
     main.refresh_text()
     assert main.text("status.loading") == "laya checkpoint is loading"
     assert main.text("status.notLoaded") == "laya 模型尚未加载"
+
+
+@pytest.mark.parametrize("failure", ["exception", "unresolved"])
+def test_failed_translations_retry_only_the_missing_key_in_the_same_locale(failure):
+    class IntermittentHost(FakeI18nHost):
+        def __init__(self):
+            super().__init__()
+            self.keys = []
+
+        def __call__(self, method, params):
+            if method == "i18n.t":
+                key = params["args"][0]
+                self.keys.append(key)
+                if key == "status.loading" and self.keys.count(key) == 1:
+                    if failure == "exception":
+                        raise OSError("temporary translation outage")
+                    return key
+            return super().__call__(method, params)
+
+    host = _attach(IntermittentHost())
+    main.refresh_text()
+    assert main.text("status.loading") == main.TEXT_DEFAULTS["status.loading"]
+    assert main.text("status.notLoaded") == LOCALES["zh-CN"]["status.notLoaded"]
+    main.refresh_text()
+    assert main.text("status.loading") == LOCALES["zh-CN"]["status.loading"]
+    main.refresh_text()
+    assert host.keys == [*main.TEXT_DEFAULTS, "status.loading"]
 
 
 def _dispatch_status():

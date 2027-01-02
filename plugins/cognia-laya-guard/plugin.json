@@ -2,7 +2,7 @@
   "id": "cognia-laya-guard",
   "name": "Laya (local System-1)",
   "nameKey": "manifest.name",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
   "description": "Local System-1 decisions via the laya checkpoint: moderates inbound connector (IM) messages for spam/threat/harassment/toxic in one ~60 ms forward pass — no LLM call, en+zh via the laya Router.",
   "descriptionKey": "manifest.description",

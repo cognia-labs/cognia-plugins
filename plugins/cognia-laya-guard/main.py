@@ -76,7 +76,7 @@ _TEXT_CALL_TIMEOUT = 2.0
 _clock = time.monotonic
 
 _TEXT: Dict[str, str] = dict(TEXT_DEFAULTS)
-_TEXT_STATE: Dict[str, Any] = {"locale": None, "checkedAt": None}
+_TEXT_STATE: Dict[str, Any] = {"locale": None, "checkedAt": None, "missing": ()}
 _TEXT_LOCK = threading.Lock()
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
@@ -101,22 +101,29 @@ def refresh_text() -> None:
         cognia.log(f"laya-guard: i18n unavailable ({exc}); strings stay English")
         return
     with _TEXT_LOCK:
-        if locale == _TEXT_STATE["locale"]:
+        same_locale = locale == _TEXT_STATE["locale"]
+        pending = _TEXT_STATE["missing"] if same_locale else TEXT_DEFAULTS
+        if not pending:
             return
-    resolved = dict(TEXT_DEFAULTS)
-    for key in TEXT_DEFAULTS:
+        resolved = dict(_TEXT if same_locale else TEXT_DEFAULTS)
+    missing = []
+    for key in pending:
         try:
             value = cognia.ctx.run_sync(cognia.ctx.i18n.t(key), timeout=_TEXT_CALL_TIMEOUT)
         except Exception as exc:  # noqa: BLE001 — per key: one miss keeps its default
             cognia.log(f"laya-guard: i18n.t({key}) failed: {exc}")
+            missing.append(key)
             continue
         # `t` echoes the key back when nothing resolved it; that is not a string.
         if isinstance(value, str) and value and value != key:
             resolved[key] = value
+        else:
+            missing.append(key)
     with _TEXT_LOCK:
         _TEXT.clear()
         _TEXT.update(resolved)
         _TEXT_STATE["locale"] = locale
+        _TEXT_STATE["missing"] = tuple(missing)
 
 
 def _refresh_text_if_due() -> None:
