@@ -3,6 +3,7 @@ import {
   createDocument,
   DOCX_MIME,
   materializeBlock,
+  pendingChains,
   type DocumentBlock,
   type DocumentComment,
   type DocumentModel,
@@ -77,6 +78,91 @@ interface ZipLike {
   files: Record<string, unknown>
 }
 
+const WORD_NAMESPACES = new Map([
+  ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "w"],
+  ["http://purl.oclc.org/ooxml/wordprocessingml/main", "w"],
+  ["http://schemas.openxmlformats.org/officeDocument/2006/math", "m"],
+  ["http://purl.oclc.org/ooxml/officeDocument/math", "m"],
+  ["http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"],
+  ["http://purl.oclc.org/ooxml/officeDocument/relationships", "r"],
+  ["http://schemas.microsoft.com/office/word/2010/wordml", "w14"],
+  ["http://schemas.microsoft.com/office/word/2012/wordml", "w15"],
+  ["http://purl.org/dc/elements/1.1/", "dc"],
+  ["http://www.w3.org/XML/1998/namespace", "xml"],
+])
+
+function wordName({ uri, local }: { uri: string; local: string }): string {
+  return uri ? `${WORD_NAMESPACES.get(uri) ?? "other"}:${local}` : local
+}
+
+type BodyPart = { tag: "w:p" | "w:tbl"; xml: string }
+
+/** Canonical names keep formatting, numbering and comments in the same vocabulary. */
+async function wordPart(source: string, body?: BodyPart[]): Promise<string> {
+  const { SaxesParser } = await import("saxes")
+  const parser = new SaxesParser({ xmlns: true })
+  const pieces: string[] = []
+  const stack: string[] = []
+  let foundBody = false
+  let inBody = false
+  let block: { depth: number; start: number; tag: BodyPart["tag"] } | undefined
+  const escape = (value: string) =>
+    value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  parser.on("opentag", (tag) => {
+    const name = wordName(tag)
+    if (body && stack.length === 1 && stack[0] === "w:document" && name === "w:body") {
+      if (foundBody) throw new Error("Invalid DOCX document: duplicate Word body.")
+      foundBody = inBody = true
+    }
+    if (inBody && !block && (name === "w:p" || name === "w:tbl")) {
+      block = { tag: name, depth: stack.length, start: pieces.length }
+    }
+    stack.push(name)
+    let open = `<${name}`
+    for (const attr of Object.values(tag.attributes)) {
+      if (attr.prefix === "xmlns" || attr.name === "xmlns") continue
+      open += ` ${wordName(attr)}="${escape(attr.value)}"`
+    }
+    pieces.push(open + (tag.isSelfClosing ? "/>" : ">"))
+  })
+  const text = (value: string) => pieces.push(escape(value))
+  parser.on("text", text)
+  parser.on("cdata", text)
+  parser.on("closetag", (tag) => {
+    const name = stack.pop()
+    if (!tag.isSelfClosing) pieces.push(`</${name}>`)
+    if (block && stack.length === block.depth) {
+      body!.push({ tag: block.tag, xml: pieces.slice(block.start).join("") })
+      block = undefined
+    }
+    if (name === "w:body") inBody = false
+  })
+  parser.write(source).close()
+  if (body && !foundBody) throw new Error("Invalid DOCX document: missing Word body.")
+  return pieces.join("")
+}
+
+function wordParts(archive: ZipLike): ZipLike {
+  const parts = new Map<string, Promise<string>>()
+  return {
+    files: archive.files,
+    file(name) {
+      const entry = archive.file(name)
+      if (!entry) return null
+      return {
+        async: () => {
+          let part = parts.get(name)
+          if (!part) {
+            part = entry.async("string").then((source) => wordPart(source))
+            parts.set(name, part)
+          }
+          return part
+        },
+      }
+    },
+  }
+}
+
 export async function importDocx(
   bytes: Uint8Array,
   filename = "document.docx",
@@ -85,10 +171,12 @@ export async function importDocx(
   titleOverride?: string
 ): Promise<DocumentModel> {
   const JSZip = (await import("jszip")).default
-  const zip = await JSZip.loadAsync(bytes)
-  const documentFile = zip.file("word/document.xml")
+  const archive = await JSZip.loadAsync(bytes)
+  const documentFile = archive.file("word/document.xml")
   if (!documentFile) throw new Error("Invalid DOCX package: word/document.xml is missing.")
-  const xml = await documentFile.async("string")
+  const body: BodyPart[] = []
+  const xml = await wordPart(await documentFile.async("string"), body)
+  const zip = wordParts(archive)
 
   const features = await detectFeatures(zip, xml)
   const numbering = await readNumbering(zip)
@@ -97,7 +185,7 @@ export async function importDocx(
   const coreTitle = await readCoreTitle(zip)
 
   const commentIdsByBlock = new Map<number, number[]>()
-  const scanned = scanBody(xml, numbering, commentIdsByBlock)
+  const scanned = scanBody(body, numbering, commentIdsByBlock)
 
   // `exportDocx` writes the model title as the body's first paragraph (Word's
   // "Title" style) AND into core.xml. Reading that paragraph back as a heading
@@ -169,7 +257,8 @@ export async function exportDocx(model: DocumentModel): Promise<Uint8Array> {
       ),
     }),
   ]
-  for (const block of model.blocks) children.push(renderBlock(block, model, commentNumber, docx))
+  const review = { ...model, changes: pendingChains(model).map(([first]) => first) }
+  for (const block of model.blocks) children.push(renderBlock(block, review, commentNumber, docx))
   const document = new docx.Document({
     creator: "Cognia",
     title: model.title,
@@ -341,11 +430,24 @@ export async function validateDocxRoundTrip(
   const zip = await JSZip.loadAsync(bytes)
   if (!zip.file("[Content_Types].xml") || !zip.file("word/document.xml"))
     return { valid: false, text: "", issues: ["The package has no document part."] }
-  const documentXml = await zip.file("word/document.xml")!.async("string")
+  const documentXml = await wordPart(await zip.file("word/document.xml")!.async("string"), [])
   const text = extractParagraphText(documentXml).join("\n\n")
-  const commentsXml = (await zip.file("word/comments.xml")?.async("string")) ?? ""
+  const commentsXml = (await wordParts(zip).file("word/comments.xml")?.async("string")) ?? ""
   const issues = commentRelationIssues(documentXml, commentsXml)
-  if (expected) issues.push(...(await commentPlacementIssues(bytes, expected)))
+  if (expected) {
+    const reopened = await importDocx(bytes)
+    if (reopened.title !== expected.title) issues.push("The document title changed on reopen.")
+    if (reopened.blocks.length !== expected.blocks.length)
+      issues.push(
+        `The document has ${expected.blocks.length} blocks, but ${reopened.blocks.length} reopened.`
+      )
+    else
+      expected.blocks.forEach((block, index) => {
+        if (blockSignature(block) !== blockSignature(reopened.blocks[index]))
+          issues.push(`Block ${block.id} changed content or position on reopen.`)
+      })
+    issues.push(...commentPlacementIssues(reopened, expected))
+  }
   return { valid: issues.length === 0, text, issues }
 }
 
@@ -385,7 +487,10 @@ function commentRelationIssues(documentXml: string, commentsXml: string): string
 function blockSignature(block: DocumentBlock | undefined): string {
   if (!block) return "document"
   if (block.type === "table") return `table:${JSON.stringify(block.rows)}`
-  return `${block.type}:${block.text.trim()}`
+  if (block.type === "heading") return JSON.stringify([block.type, block.level, block.text])
+  if (block.type === "list-item")
+    return JSON.stringify([block.type, !!block.ordered, block.level ?? 0, block.text])
+  return `${block.type}:${block.text}`
 }
 
 /**
@@ -393,11 +498,7 @@ function blockSignature(block: DocumentBlock | undefined): string {
  * file. Reopening lists comments in document order, not in the model's, so
  * they are matched as a multiset of (target block, text, author, state).
  */
-async function commentPlacementIssues(
-  bytes: Uint8Array,
-  expected: DocumentModel
-): Promise<string[]> {
-  const reopened = await importDocx(bytes)
+function commentPlacementIssues(reopened: DocumentModel, expected: DocumentModel): string[] {
   const describe = (model: DocumentModel, comment: DocumentComment) =>
     JSON.stringify([
       blockSignature(
@@ -538,6 +639,11 @@ function renderTable(
 ): DocxFileChild {
   const { Paragraph, Table, TableCell, TableRow, TextRun, WidthType } = docx
   const comments = model.comments.filter((comment) => comment.blockId === block.id)
+  const revisions = new Map(
+    model.changes
+      .filter((change) => change.blockId === block.id && change.cell)
+      .map((change) => [`${change.cell!.row}:${change.cell!.column}`, change])
+  )
   const rows = comments.length && !block.rows.some((row) => row.length) ? [[""]] : block.rows
   const { start, end } = commentRangeParts(comments, commentNumber, docx)
   const firstRow = rows.findIndex((row) => row.length > 0)
@@ -551,9 +657,32 @@ function renderTable(
       (row, rowIndex) =>
         new TableRow({
           children: row.map((cell, cellIndex) => {
-            const lines = cell.split("\n")
             const opens = rowIndex === firstRow && cellIndex === 0
             const closes = rowIndex === lastRow && cellIndex === row.length - 1
+            const pending = revisions.get(`${rowIndex}:${cellIndex}`)
+            if (pending) {
+              const date = new Date().toISOString()
+              return new TableCell({
+                children: [
+                  new Paragraph({
+                    children: [
+                      ...(opens ? start : []),
+                      ...revisionRuns(
+                        pending.before,
+                        docx.DeletedTextRun,
+                        pending.id,
+                        0,
+                        date,
+                        docx
+                      ),
+                      ...revisionRuns(cell, docx.InsertedTextRun, pending.id, 5000, date, docx),
+                      ...(closes ? end : []),
+                    ],
+                  }),
+                ],
+              })
+            }
+            const lines = cell.split("\n")
             return new TableCell({
               children: lines.map((line, lineIndex) => {
                 const first = opens && lineIndex === 0
@@ -1031,82 +1160,60 @@ async function readCoreTitle(zip: ZipLike): Promise<string> {
 // Import — body walk
 // ---------------------------------------------------------------------------
 
-const TOP_LEVEL_ELEMENT = /<w:(\w+)((?:\s[^>]*?)?)(\/?)>/g
-
-/**
- * Iterate the body's top-level block elements in document order. `w:p` inside
- * tables/comments/textboxes stays unreachable because we jump whole elements;
- * `w:sdt` wrappers are transparent (their `w:sdtContent` children recurse).
- */
 function scanBody(
-  documentXml: string,
+  body: BodyPart[],
   numbering: NumberingInfo,
   commentIdsByBlock: Map<number, number[]>
 ): { blocks: DocumentBlock[]; titleParagraph?: { text: string; commentIds: number[] } } {
-  const body = /<w:body\b[^>]*>([\s\S]*)<\/w:body>/.exec(documentXml)?.[1] ?? documentXml
   const blocks: DocumentBlock[] = []
   let titleParagraph: { text: string; commentIds: number[] } | undefined
   let sawContent = false
   let previousWasCode = false
-  const scanRegion = (region: string): void => {
-    TOP_LEVEL_ELEMENT.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = TOP_LEVEL_ELEMENT.exec(region))) {
-      const tag = match[1]
-      if (match[3] === "/") continue
-      const end = findElementEnd(region, match.index, match[0].length, tag)
-      const slice = region.slice(match.index, end)
-      if (tag === "p") {
-        const block = parseParagraph(slice, numbering, blocks.length)
-        if (block) {
-          const leading = !sawContent
-          sawContent = true
-          const previous = blocks[blocks.length - 1]
-          if (leading && block.type !== "table" && isTitleParagraph(slice)) {
-            titleParagraph = { text: block.text, commentIds: commentAnchors(slice) }
-          } else if (block.type === "code" && !block.text.trim() && !previousWasCode) {
-            // A blank code line only matters between code lines.
-            previousWasCode = false
-            TOP_LEVEL_ELEMENT.lastIndex = end
-            continue
-          } else if (block.type === "code" && previous?.type === "code" && previousWasCode) {
-            // Word keeps one paragraph per code line; consecutive code
-            // paragraphs are one block, and their comments anchor to it.
-            previous.text = `${previous.text}\n${block.text}`
-            const anchors = commentAnchors(slice)
-            if (anchors.length)
-              commentIdsByBlock.set(blocks.length - 1, [
-                ...(commentIdsByBlock.get(blocks.length - 1) ?? []),
-                ...anchors,
-              ])
-          } else {
-            const anchors = commentAnchors(slice)
-            if (anchors.length) commentIdsByBlock.set(blocks.length, anchors)
-            blocks.push(block)
-          }
-          previousWasCode = block.type === "code"
-        } else {
+  for (const { tag, xml: slice } of body) {
+    if (tag === "w:p") {
+      const block = parseParagraph(slice, numbering, blocks.length)
+      if (block) {
+        const leading = !sawContent
+        sawContent = true
+        const previous = blocks[blocks.length - 1]
+        if (leading && block.type !== "table" && isTitleParagraph(slice)) {
+          titleParagraph = { text: block.text, commentIds: commentAnchors(slice) }
+        } else if (block.type === "code" && !block.text.trim() && !previousWasCode) {
+          // A blank code line only matters between code lines.
           previousWasCode = false
-        }
-      } else if (tag === "tbl") {
-        const block = parseTable(slice, blocks.length)
-        previousWasCode = false
-        if (block) {
-          sawContent = true
-          // A comment ranging over cells is on the table; whether it covered
-          // all of it is `hasChangedCommentAnchors`'s question.
+          continue
+        } else if (block.type === "code" && previous?.type === "code" && previousWasCode) {
+          // Word keeps one paragraph per code line; consecutive code
+          // paragraphs are one block, and their comments anchor to it.
+          previous.text = `${previous.text}\n${block.text}`
+          const anchors = commentAnchors(slice)
+          if (anchors.length)
+            commentIdsByBlock.set(blocks.length - 1, [
+              ...(commentIdsByBlock.get(blocks.length - 1) ?? []),
+              ...anchors,
+            ])
+        } else {
           const anchors = commentAnchors(slice)
           if (anchors.length) commentIdsByBlock.set(blocks.length, anchors)
           blocks.push(block)
         }
-      } else if (tag === "sdt") {
-        const content = /<w:sdtContent\b[^>]*>([\s\S]*?)<\/w:sdtContent>/.exec(slice)?.[1]
-        if (content) scanRegion(content)
+        previousWasCode = block.type === "code"
+      } else {
+        previousWasCode = false
       }
-      TOP_LEVEL_ELEMENT.lastIndex = end
+    } else if (tag === "w:tbl") {
+      const block = parseTable(slice, blocks.length)
+      previousWasCode = false
+      if (block) {
+        sawContent = true
+        // A comment ranging over cells is on the table; whether it covered
+        // all of it is `hasChangedCommentAnchors`'s question.
+        const anchors = commentAnchors(slice)
+        if (anchors.length) commentIdsByBlock.set(blocks.length, anchors)
+        blocks.push(block)
+      }
     }
   }
-  scanRegion(body)
   // Blank lines trailing a merged code block are layout, not content.
   for (const block of blocks) if (block.type === "code") block.text = block.text.replace(/\n+$/, "")
   // Block ids follow document order; the consumed title paragraph shifted
@@ -1118,20 +1225,6 @@ function scanBody(
 function isTitleParagraph(paragraphXml: string): boolean {
   const pPr = /<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/.exec(paragraphXml)?.[1] ?? ""
   return /^title$/i.test(/<w:pStyle\b[^>]*?w:val="([^"]+)"/.exec(pPr)?.[1] ?? "")
-}
-
-/** End offset (exclusive) of the element whose open tag starts at `from`. */
-function findElementEnd(region: string, from: number, openLength: number, tag: string): number {
-  const pattern = new RegExp(`<w:${tag}\\b[^>]*>|</w:${tag}>`, "g")
-  pattern.lastIndex = from + openLength
-  let depth = 1
-  let match: RegExpExecArray | null
-  while ((match = pattern.exec(region))) {
-    if (match[0].startsWith("</")) depth -= 1
-    else if (!match[0].endsWith("/>")) depth += 1
-    if (depth === 0) return match.index + match[0].length
-  }
-  return region.length
 }
 
 function parseParagraph(
@@ -1201,13 +1294,13 @@ function paragraphText(source: string): string {
   const xml = source.replace(/<w:(del|moveFrom)\b[^>]*>[\s\S]*?<\/w:\1>/g, "")
   const out: string[] = []
   const re =
-    /<w:(t|tab|br|noBreakHyphen|softHyphen|delText|instrText)\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:\1>)/g
+    /<w:(t|tab|br|cr|noBreakHyphen|softHyphen|delText|instrText)\b[^>]*?(?:\/>|>([\s\S]*?)<\/w:\1>)/g
   let match: RegExpExecArray | null
   while ((match = re.exec(xml))) {
     const tag = match[1]
     if (tag === "delText" || tag === "instrText" || tag === "softHyphen") continue
     if (tag === "tab") out.push("\t")
-    else if (tag === "br") out.push("\n")
+    else if (tag === "br" || tag === "cr") out.push("\n")
     else if (tag === "noBreakHyphen") out.push("-")
     else out.push(decodeXml(match[2] ?? ""))
   }

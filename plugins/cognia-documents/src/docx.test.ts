@@ -131,7 +131,7 @@ it("reads the document title from core.xml", async () => {
   const bytes = await fixture({
     "word/document.xml": documentXml(`<w:p><w:r><w:t>Body</w:t></w:r></w:p>`),
     "docProps/core.xml": `<?xml version="1.0"?>
-      <cp:coreProperties xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Quarterly Plan</dc:title></cp:coreProperties>`,
+      <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Quarterly Plan</dc:title></cp:coreProperties>`,
   })
   const model = await importDocx(bytes, "fallback.docx")
   expect(model.title).toBe("Quarterly Plan")
@@ -243,7 +243,7 @@ it("uses a leading Title paragraph as the title and keeps a Subtitle as content"
       <w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t>Sub</w:t></w:r></w:p>
       <w:p><w:r><w:t>Body</w:t></w:r></w:p>`),
     "docProps/core.xml": `<?xml version="1.0"?>
-      <cp:coreProperties xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Stale core title</dc:title></cp:coreProperties>`,
+      <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Stale core title</dc:title></cp:coreProperties>`,
   })
   const model = await importDocx(bytes, "titled.docx")
   expect(model.title).toBe("Visible title")
@@ -315,7 +315,7 @@ it("reports formatting and objects flattened by the plain-text block model", asy
     "word/document.xml": documentXml(`
       <w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="240"/></w:pPr>
         <w:r><w:rPr><w:b/><w:rFonts w:eastAsia="宋体"/><w:color w:val="FF0000"/></w:rPr><w:t>中文</w:t></w:r>
-        <m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+        <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
       </w:p>
       <w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="5000"/></w:tblPr><w:tr><w:tc><w:tcPr><w:shd w:fill="FFFF00"/></w:tcPr>
         <w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
@@ -421,7 +421,7 @@ it("reports partial comment anchors and reply metadata", async () => {
     ),
     "word/comments.xml": `<w:comments ${W}><w:comment w:id="1" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>`,
     "word/commentsExtended.xml":
-      '<w15:commentsEx><w15:commentEx w15:paraId="ABC" w15:paraIdParent="DEF"/></w15:commentsEx>',
+      '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="ABC" w15:paraIdParent="DEF"/></w15:commentsEx>',
   })
   const imported = await importDocx(bytes)
   expect(imported.comments[0]).toMatchObject({ author: "Reviewer", text: "Note" })
@@ -790,4 +790,65 @@ describe("comment resolved state", () => {
     ])
     await expect(validateDocxRoundTrip(bytes, model)).resolves.toMatchObject({ valid: true })
   })
+})
+
+it("exports only reversible tracked changes, including replacements in tables", async () => {
+  const model = applyDocumentOperations(createDocument("Doc", "v1"), [
+    { op: "replaceText", blockId: "b1", text: "v2", trackChange: true },
+    { op: "replaceText", blockId: "b1", text: "v3", trackChange: true },
+    { op: "appendTable", rows: [["original", "other"]] },
+    { op: "findReplace", find: "original", replace: "revised", trackChanges: true },
+  ])
+  const accepted = applyDocumentOperations(model, [
+    { op: "acceptChange", changeId: model.changes[1].id },
+  ])
+  const bytes = await exportDocx(accepted)
+  const xml = await readPackageXml(bytes, "word/document.xml")
+  expect(xml).not.toContain("v1")
+  expect(xml).toContain("v3")
+  expect(xml).toMatch(/<w:delText[^>]*>original<\/w:delText>/)
+  expect((await importDocx(bytes)).blocks[1]).toMatchObject({ rows: [["revised", "other"]] })
+})
+
+it("reads WordprocessingML by URI across custom, default and nested prefixes", async () => {
+  const body = documentXml(
+    "<w:p><w:r><w:t>First &amp; second</w:t><w:cr/><w:t>line two</w:t></w:r></w:p>" +
+      "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>value</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+  )
+  for (const xml of [
+    body.replaceAll("xmlns:w=", "xmlns:wx=").replaceAll("w:", "wx:"),
+    body.replaceAll("xmlns:w=", "xmlns=").replaceAll("w:", ""),
+    body
+      .replace(
+        "<w:r>",
+        `<word:r xmlns:word="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w="urn:another"><w:t>ignore</w:t>`
+      )
+      .replace("<w:t>First", "<word:t>First")
+      .replace("second</w:t>", "second</word:t>")
+      .replace("<w:cr/>", "<word:cr></word:cr>")
+      .replace("<w:t>line two</w:t></w:r>", "<word:t>line two</word:t></word:r>"),
+  ]) {
+    const imported = await importDocx(await fixture({ "word/document.xml": xml }))
+    expect(imported.blocks).toMatchObject([
+      { type: "paragraph", text: "First & second\nline two" },
+      { type: "table", rows: [["value"]] },
+    ])
+    expect((await validateDocxRoundTrip(await exportDocx(imported), imported)).valid).toBe(true)
+  }
+})
+
+it("stops if a Word body cannot be parsed and rejects lost or reordered blocks", async () => {
+  const invalid = documentXml("<w:p><w:r><w:t>One</w:t></w:r></w:p>").replace(
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "urn:foreign"
+  )
+  await expect(importDocx(await fixture({ "word/document.xml": invalid }))).rejects.toThrow(
+    /document|body/i
+  )
+  const expected = createDocument("Doc", "First\n\nSecond")
+  for (const source of [createDocument("Doc", "First"), createDocument("Doc", "Second\n\nFirst")]) {
+    const check = await validateDocxRoundTrip(await exportDocx(source), expected)
+    expect(check.valid).toBe(false)
+    expect(check.issues.join(" ")).toMatch(/block/i)
+  }
 })

@@ -240,7 +240,7 @@ const operationSchema = {
           wholeWord: { type: "boolean" },
           trackChanges: {
             type: "boolean",
-            description: "Record each edited text block as a pending tracked change.",
+            description: "Record each edited text block or table cell as a pending tracked change.",
           },
         },
         required: ["op", "find", "replace"],
@@ -422,15 +422,12 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.apply(
-          args as {
-            artifactId: string
-            expectedVersion: number
-            operations: DocumentOperation[]
-            changeDescription?: string
-          }
-        ),
+      execute: async (args, tc) =>
+        runtime.apply({
+          ...(args as Parameters<typeof runtime.apply>[0]),
+          agentAuthored: true,
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: DOCUMENT_TOOL_NAMES[4],
@@ -505,14 +502,16 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
         description: "List the saved version history of a document artifact.",
         parametersSchema: artifactOnly,
       },
-      execute: async (args) => runtime.listVersions((args as { artifactId: string }).artifactId),
+      execute: async (args, tc) =>
+        runtime.listVersions((args as { artifactId: string }).artifactId, tc.signal),
     }),
     definePluginTool({
       name: DOCUMENT_TOOL_NAMES[8],
       definition: {
         name: DOCUMENT_TOOL_NAMES[8],
         requiredPermissions: ["artifact:read", "artifact:write"],
-        description: "Restore a document artifact to a previously saved version.",
+        description:
+          "Restore a document artifact to a saved version. If staged is review, wait for user approval.",
         parametersSchema: {
           type: "object",
           properties: {
@@ -524,10 +523,12 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.restoreVersion(
-          args as { artifactId: string; versionId: string; expectedVersion: number }
-        ),
+      execute: async (args, tc) =>
+        runtime.restoreVersion({
+          ...(args as { artifactId: string; versionId: string; expectedVersion: number }),
+          agentAuthored: true,
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: DOCUMENT_TOOL_NAMES[9],

@@ -32,6 +32,7 @@ interface ResultPayload {
   cancelled?: boolean
   requiresConfirmation?: boolean
   artifactId?: string
+  staged?: "review" | "applied" | "unchanged"
   filename?: string
   version?: number
   currentVersion?: number
@@ -186,6 +187,12 @@ export function createDocumentResultCard(deps: DocumentResultCardDeps = {}) {
                 <span data-testid="document-result-blocks">
                   {t("card.blocks", { count: blockCount })}
                 </span>
+              ) : null}
+              {payload.staged === "review" ? (
+                <Badge variant="secondary">{t("card.awaitingReview")}</Badge>
+              ) : null}
+              {payload.staged === "unchanged" ? (
+                <Badge variant="secondary">{t("card.unchanged")}</Badge>
               ) : null}
               {typeof version === "number" ? <span>{t("card.version", { version })}</span> : null}
               {Array.isArray(payload.versions) ? (

@@ -55,7 +55,7 @@ export function docxImportLabels(t: PluginContext["i18n"]["t"]): DocxImportLabel
 
 export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
   const t = (key: string, params?: Record<string, string | number>) => ctx.i18n.t(key, params)
-  const read = (artifactId: string) => {
+  function ownedArtifact(artifactId: string) {
     const artifact = ctx.artifact.getArtifact(artifactId)
     if (!artifact) throw new Error(`Document artifact not found: ${artifactId}`)
     if (artifact.metadata?.plugin?.kind !== DOCUMENT_ARTIFACT_KIND)
@@ -64,12 +64,48 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
     // documents are ones it can vouch for (and update).
     if (artifact.metadata.plugin.ownerPluginId !== ctx.pluginId)
       throw new Error(`Document artifact is not owned by ${ctx.pluginId}: ${artifactId}`)
+    return artifact
+  }
+
+  function read(artifactId: string) {
+    const artifact = ownedArtifact(artifactId)
     return { artifact, model: parseDocument(artifact.content) }
+  }
+
+  type History = ReturnType<typeof ctx.artifact.listVersions>
+  const history = ctx.artifact as typeof ctx.artifact & {
+    loadVersions?: (artifactId: string) => Promise<History>
+    restoreVersion(
+      id: string,
+      versionId: string,
+      expectedVersion: number,
+      options: { agentAuthored?: boolean }
+    ): ReturnType<typeof ctx.artifact.restoreVersion> & { staged?: "review" }
+  }
+  function withVersions<T>(
+    id: string,
+    signal: AbortSignal | undefined,
+    consume: (rows: History, currentVersion: number) => T
+  ) {
+    signal?.throwIfAborted()
+    const artifact = ownedArtifact(id)
+    const loaded = (rows: History, current = artifact) => {
+      if (rows.some((row) => row.artifactId !== id))
+        throw new Error("History belongs to a different artifact")
+      parseDocument(current.content)
+      return consume(rows, current.version)
+    }
+    if (!history.loadVersions) return loaded(history.listVersions(id))
+    return history.loadVersions(id).then((rows) => {
+      signal?.throwIfAborted()
+      return loaded(rows, ownedArtifact(id))
+    })
   }
   const createArtifact = async (
     model: DocumentModel,
-    options: { sessionId?: string; messageId?: string }
+    options: { sessionId?: string; messageId?: string; signal?: AbortSignal }
   ) => {
+    assertActive(options.signal)
     const artifactId = await ctx.artifact.createArtifact({
       title: model.title,
       content: JSON.stringify(model),
@@ -79,6 +115,7 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       schemaVersion: DOCUMENT_SCHEMA_VERSION,
       sessionId: options.sessionId,
       messageId: options.messageId,
+      ...(options.signal && { signal: options.signal }),
       metadata: {
         sourceOrigin: "tool",
         // Every artifact this runtime creates comes from an agent tool call.
@@ -110,7 +147,6 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       ]
       const model = applyDocumentOperations(createDocument(input.title, input.text), operations)
       const conversionNotes = conversionNotesFor(operations)
-      assertActive(input.signal)
       return {
         ok: true as const,
         artifactId: await createArtifact(model, input),
@@ -152,7 +188,7 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       progress?.reportProgress?.(80, t("progress.creatingArtifact"))
       return {
         ok: true as const,
-        artifactId: await createArtifact(model, input),
+        artifactId: await createArtifact(model, { ...input, signal: progress?.signal }),
         version: 1,
         summary: summarizeDocument(model),
         findings: validateDocument(model),
@@ -173,21 +209,29 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       expectedVersion: number
       operations: DocumentOperation[]
       changeDescription?: string
+      agentAuthored?: boolean
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const { model } = read(input.artifactId)
       const updated = applyDocumentOperations(model, input.operations)
       const artifact = ctx.artifact.updateArtifact(input.artifactId, {
         content: JSON.stringify(updated),
         title: updated.title,
         expectedVersion: input.expectedVersion,
+        agentAuthored: input.agentAuthored,
         changeDescription: input.changeDescription ?? t("history.edit"),
       })
-      ctx.artifact.openArtifact(input.artifactId)
+      const staged =
+        artifact.staged ??
+        (artifact.version === input.expectedVersion ? ("unchanged" as const) : ("applied" as const))
+      if (staged === "applied") ctx.artifact.openArtifact(input.artifactId)
       const conversionNotes = conversionNotesFor(input.operations)
       return {
         ok: true as const,
         artifactId: input.artifactId,
         version: artifact.version,
+        staged,
         summary: summarizeDocument(updated),
         findings: validateDocument(updated),
         ...(conversionNotes.length ? { conversionNotes } : {}),
@@ -234,44 +278,55 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       ctx.artifact.openArtifact(artifactId)
       return { ok: true as const, artifactId }
     },
-    listVersions: (artifactId: string) => {
-      const { artifact } = read(artifactId)
-      const versions = ctx.artifact.listVersions(artifactId).map((version) => ({
-        versionId: version.id,
-        version: version.version,
-        title: version.title,
-        createdAt: version.createdAt,
-        changeDescription: version.changeDescription,
-      }))
-      return {
+    listVersions: (artifactId: string, signal?: AbortSignal) =>
+      withVersions(artifactId, signal, (versions, currentVersion) => ({
         ok: true as const,
         artifactId,
-        currentVersion: artifact.version,
-        versions,
-      }
-    },
-    restoreVersion: (input: { artifactId: string; versionId: string; expectedVersion: number }) => {
-      read(input.artifactId)
-      const target = ctx.artifact
-        .listVersions(input.artifactId)
-        .find((version) => version.id === input.versionId)
-      if (!target) throw new Error(`Document version not found: ${input.versionId}`)
-      // Refuse a snapshot this schema cannot open before it becomes current.
-      const restored = parseDocument(target.content)
-      const artifact = ctx.artifact.restoreVersion(
-        input.artifactId,
-        input.versionId,
-        input.expectedVersion
-      )
-      ctx.artifact.openArtifact(input.artifactId)
-      return {
-        ok: true as const,
-        artifactId: input.artifactId,
-        version: artifact.version,
-        summary: summarizeDocument(restored),
-        findings: validateDocument(restored),
-      }
-    },
+        currentVersion,
+        versions: versions.map((version) => ({
+          versionId: version.id,
+          version: version.version,
+          title: version.title,
+          createdAt: version.createdAt,
+          changeDescription: version.changeDescription,
+        })),
+      })),
+
+    restoreVersion: ({
+      artifactId,
+      versionId,
+      expectedVersion,
+      signal,
+      agentAuthored,
+    }: {
+      artifactId: string
+      versionId: string
+      expectedVersion: number
+      signal?: AbortSignal
+      agentAuthored?: boolean
+    }) =>
+      withVersions(artifactId, signal, (versions) => {
+        const target = versions.find((version) => version.id === versionId)
+        if (!target) throw new Error(`Document version not found: ${versionId}`)
+        // Refuse a snapshot this schema cannot open before it becomes current.
+        const restored = parseDocument(target.content)
+        const artifact = history.restoreVersion(artifactId, versionId, expectedVersion, {
+          agentAuthored,
+        })
+        const staged =
+          artifact.staged ??
+          (artifact.version === expectedVersion ? ("unchanged" as const) : ("applied" as const))
+        if (staged === "applied") ctx.artifact.openArtifact(artifactId)
+        return {
+          ok: true as const,
+          artifactId,
+          version: artifact.version,
+          staged,
+          summary: summarizeDocument(restored),
+          findings: validateDocument(restored),
+        }
+      }),
+
     exportDocx: async (
       artifactId: string,
       suggestedName?: string,
@@ -303,7 +358,9 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       assertActive(progress?.signal)
       progress?.reportProgress?.(30, t("progress.generatingDocx"))
       const bytes = await exportDocx(model)
+      assertActive(progress?.signal)
       const reopened = await validateDocxRoundTrip(bytes, model)
+      assertActive(progress?.signal)
       if (!reopened.valid)
         return {
           ok: false as const,
@@ -313,9 +370,9 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
             " "
           )}`,
         }
-      assertActive(progress?.signal)
       progress?.reportProgress?.(80, t("progress.savingDocx"))
       const filename = normalizeDocxName(suggestedName ?? model.title)
+      assertActive(progress?.signal)
       const outcome = await ctx.files.save({ suggestedName: filename, mimeType: DOCX_MIME, bytes })
       return { ...summarizeSave(outcome, filename), artifactId, byteLength: bytes.byteLength }
     },
@@ -326,15 +383,16 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       assertActive(progress?.signal)
       progress?.reportProgress?.(20, t("progress.generatingTranscript"))
       const result = await ctx.export.exportSession(input.sessionId, { format: "docx" })
+      assertActive(progress?.signal)
       if (!result.success || !result.blob)
         return {
           ok: false as const,
           error: result.error ?? "Transcript export failed.",
         }
-      assertActive(progress?.signal)
       progress?.reportProgress?.(70, t("progress.savingTranscript"))
       const bytes = new Uint8Array(await result.blob.arrayBuffer())
       const filename = normalizeDocxName(input.suggestedName ?? result.filename ?? "transcript")
+      assertActive(progress?.signal)
       const outcome = await ctx.files.save({ suggestedName: filename, mimeType: DOCX_MIME, bytes })
       return { ...summarizeSave(outcome, filename), byteLength: bytes.byteLength }
     },

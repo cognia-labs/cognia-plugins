@@ -563,3 +563,90 @@ it("rejects an unsupported block type on insert", () => {
     ])
   ).toThrow("Unsupported block type: image")
 })
+
+describe("ordered revision resolution", () => {
+  const edit = (text: string, trackChange = true): DocumentOperation => ({
+    op: "replaceText",
+    blockId: "b1",
+    text,
+    trackChange,
+  })
+  const start = (...ops: DocumentOperation[]) =>
+    applyDocumentOperations(createDocument("Doc", "v1"), ops)
+
+  it.each(["accepted", "untracked", "untracked-cycle"])(
+    "preserves a newer %s edit and reports the displaced revision",
+    (scenario) => {
+      const original = start(edit("v2"), edit("v3", scenario === "accepted"))
+      const model = applyDocumentOperations(
+        original,
+        scenario === "accepted"
+          ? [{ op: "acceptChange", changeId: original.changes[1].id }]
+          : scenario === "untracked-cycle"
+            ? [edit("v2", false)]
+            : []
+      )
+      expect(validateDocument(model)).toContainEqual(
+        expect.objectContaining({
+          code: "change.superseded",
+          severity: "warning",
+        })
+      )
+      const single = applyDocumentOperations(model, [
+        { op: "rejectChange", changeId: model.changes[0].id },
+      ])
+      const all = applyDocumentOperations(model, [{ op: "rejectAllChanges" }])
+      expect(single).toEqual(all)
+      expect(all.blocks[0]).toEqual(model.blocks[0])
+      expect(all.changes).toEqual(model.changes.filter((change) => change.accepted))
+    }
+  )
+
+  it("rejects the most recent change in a cycle and produces the same final result in either order", () => {
+    const model = start(edit("v2"), edit("v1"))
+    const [first, last] = model.changes.map((change) => ({
+      op: "rejectChange" as const,
+      changeId: change.id,
+    }))
+    expect(applyDocumentOperations(model, [last]).blocks[0]).toMatchObject({ text: "v2" })
+    const all = applyDocumentOperations(model, [{ op: "rejectAllChanges" }])
+    expect(applyDocumentOperations(model, [first, last])).toEqual(all)
+    expect(applyDocumentOperations(model, [last, first])).toEqual(all)
+    expect(all.blocks[0]).toMatchObject({ text: "v1" })
+  })
+
+  it("reverts only an uninterrupted pending suffix after a plain find/replace", () => {
+    const model = start(
+      edit("v2"),
+      { op: "findReplace", find: "v2", replace: "accepted" },
+      edit("v4"),
+      edit("v5")
+    )
+    const result = applyDocumentOperations(model, [{ op: "rejectAllChanges" }])
+    expect(result.blocks[0]).toMatchObject({ text: "accepted" })
+    expect(result.changes).toEqual([])
+  })
+
+  it("tracks table replacements by cell and keeps the targets through insertion", () => {
+    const base = start({ op: "appendTable", rows: [["v1", "v1"]] })
+    const blockId = base.blocks[1].id
+    const model = applyDocumentOperations(base, [
+      { op: "findReplace", find: "v1", replace: "v2", trackChanges: true },
+      { op: "insertTableRow", blockId, index: 0, cells: ["header", "field"] },
+      { op: "insertTableColumn", blockId, index: 1, cells: ["insert", "keep"] },
+      { op: "updateTableCell", blockId, row: 1, column: 2, text: "plain" },
+    ])
+    expect(model.changes).toHaveLength(3)
+    expect(() =>
+      applyDocumentOperations(model, [{ op: "deleteTableRow", blockId, index: 1 }])
+    ).toThrow(/pending/)
+    const result = applyDocumentOperations(model, [{ op: "rejectAllChanges" }])
+    expect(result.blocks[0]).toMatchObject({ text: "v1" })
+    expect(result.blocks[1]).toMatchObject({
+      rows: [
+        ["header", "insert", "field"],
+        ["v1", "keep", "plain"],
+      ],
+    })
+  })
+})

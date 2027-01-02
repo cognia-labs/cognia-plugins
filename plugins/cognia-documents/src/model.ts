@@ -49,6 +49,8 @@ export interface DocumentChange {
   before: string
   after: string
   accepted: boolean
+  cell?: { row: number; column: number }
+  superseded?: boolean
 }
 export interface DocumentModel {
   schemaVersion: typeof DOCUMENT_SCHEMA_VERSION
@@ -287,14 +289,29 @@ export function applyDocumentOperations(
     if (!block || block.type !== "table") throw new Error(`Table block not found: ${blockId}`)
     return block
   }
-  const recordChange = (block: TextBlock, text: string) =>
-    next.changes.push({
-      id: `c${sequence++}`,
-      blockId: block.id,
-      before: block.text,
-      after: text,
-      accepted: false,
-    })
+  const edit: RecordEdit = (blockId, before, after, track, cell) => {
+    if (before === after) return
+    if (track) {
+      next.changes.push({
+        id: `c${sequence++}`,
+        blockId,
+        before,
+        after,
+        accepted: false,
+        ...(cell ? { cell } : {}),
+      })
+      return
+    }
+    for (const change of next.changes) {
+      if (
+        change.blockId === blockId &&
+        !change.accepted &&
+        change.cell?.row === cell?.row &&
+        change.cell?.column === cell?.column
+      )
+        change.superseded = true
+    }
+  }
 
   for (const operation of operations) {
     switch (operation.op) {
@@ -375,12 +392,12 @@ export function applyDocumentOperations(
         if (!block || block.type === "table")
           throw new Error(`Editable text block not found: ${operation.blockId}`)
         const text = blockText(block.type, operation.text)
-        if (operation.trackChange) recordChange(block, text)
+        edit(block.id, block.text, text, operation.trackChange)
         block.text = text
         break
       }
       case "findReplace":
-        findReplace(next, operation, recordChange)
+        findReplace(next, operation, edit)
         break
       case "updateTableCell": {
         const block = table(operation.blockId)
@@ -389,6 +406,10 @@ export function applyDocumentOperations(
           throw new Error(
             `Table cell out of range: ${operation.blockId} [${operation.row}, ${operation.column}]`
           )
+        edit(block.id, row[operation.column], operation.text, false, {
+          row: operation.row,
+          column: operation.column,
+        })
         row[operation.column] = operation.text
         break
       }
@@ -405,6 +426,7 @@ export function applyDocumentOperations(
         if (cells.length !== width)
           throw new Error(`A new row of ${operation.blockId} needs ${width} cells.`)
         padRows(block.rows, width)
+        shiftChanges(next, block.id, "row", operation.index, 1)
         block.rows.splice(operation.index, 0, cells.map(String))
         break
       }
@@ -414,6 +436,7 @@ export function applyDocumentOperations(
           throw new Error(`Table row index out of range: ${operation.index}`)
         if (block.rows.length === 1)
           throw new Error(`Cannot delete the only row of ${operation.blockId}; delete the block.`)
+        shiftChanges(next, block.id, "row", operation.index, -1)
         block.rows.splice(operation.index, 1)
         break
       }
@@ -427,6 +450,7 @@ export function applyDocumentOperations(
           throw new Error(`A new column of ${operation.blockId} needs ${block.rows.length} cells.`)
         // Ragged rows are padded first so the column lands in one place.
         padRows(block.rows, width)
+        shiftChanges(next, block.id, "column", operation.index, 1)
         block.rows.forEach((row, index) => row.splice(operation.index, 0, String(cells[index])))
         break
       }
@@ -440,6 +464,7 @@ export function applyDocumentOperations(
             `Cannot delete the only column of ${operation.blockId}; delete the block.`
           )
         padRows(block.rows, width)
+        shiftChanges(next, block.id, "column", operation.index, -1)
         block.rows.forEach((row) => row.splice(operation.index, 1))
         break
       }
@@ -464,30 +489,16 @@ export function applyDocumentOperations(
         findChange(next, operation.changeId).accepted = true
         break
       case "rejectChange":
-        rejectChange(next, operation.changeId)
+        rejectChanges(next, operation.changeId)
         break
       case "acceptAllChanges":
         next.changes.forEach((change) => {
           change.accepted = true
         })
         break
-      case "rejectAllChanges": {
-        // Restore each block to its earliest pending `before`; later pending
-        // changes on the same block describe text that never survives the
-        // rejection, so their records drop together with the earliest one.
-        const pendingByBlock = new Map<string, DocumentChange[]>()
-        for (const change of next.changes.filter((entry) => !entry.accepted)) {
-          const bucket = pendingByBlock.get(change.blockId) ?? []
-          bucket.push(change)
-          pendingByBlock.set(change.blockId, bucket)
-        }
-        for (const [blockId, pending] of pendingByBlock) {
-          const block = next.blocks.find((candidate) => candidate.id === blockId)
-          if (block && block.type !== "table") block.text = pending[0].before
-        }
-        next.changes = next.changes.filter((change) => change.accepted)
+      case "rejectAllChanges":
+        rejectChanges(next)
         break
-      }
       case "stripComments":
         next.comments = []
         break
@@ -518,16 +529,37 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-/**
- * Replace `find` in every text block and table cell. Text-block edits can be
- * recorded as tracked changes (one per block); table cells have no change
- * model and are edited in place. Finding nothing, or emptying a block, is an
- * error rather than a silent no-op.
- */
+type RecordEdit = (
+  blockId: string,
+  before: string,
+  after: string,
+  track?: boolean,
+  cell?: DocumentChange["cell"]
+) => void
+
+function shiftChanges(
+  model: DocumentModel,
+  blockId: string,
+  axis: "row" | "column",
+  index: number,
+  delta: 1 | -1
+) {
+  model.changes = model.changes.filter((change) => {
+    if (change.blockId !== blockId || !change.cell || change.cell[axis] < index) return true
+    if (delta === -1 && change.cell[axis] === index) {
+      if (!change.accepted)
+        throw new Error(`The table ${axis} has pending changes. Accept or reject them first.`)
+      return false
+    }
+    change.cell[axis] += delta
+    return true
+  })
+}
+
 function findReplace(
   model: DocumentModel,
   operation: Extract<DocumentOperation, { op: "findReplace" }>,
-  recordChange: (block: TextBlock, text: string) => void
+  edit: RecordEdit
 ): void {
   if (typeof operation.find !== "string" || !operation.find)
     throw new Error("findReplace needs non-empty find text.")
@@ -550,14 +582,16 @@ function findReplace(
   let total = 0
   for (const block of model.blocks) {
     if (block.type === "table") {
-      for (const row of block.rows)
+      block.rows.forEach((row, rowIndex) =>
         row.forEach((cell, index) => {
           const { result, count } = replace(cell)
           if (count) {
+            edit(block.id, cell, result, operation.trackChanges, { row: rowIndex, column: index })
             row[index] = result
             total += count
           }
         })
+      )
       continue
     }
     const { result, count } = replace(block.text)
@@ -569,7 +603,7 @@ function findReplace(
     } catch {
       throw new Error(`findReplace would empty block ${block.id}; delete the block instead.`)
     }
-    if (operation.trackChanges) recordChange(block, text)
+    edit(block.id, block.text, text, operation.trackChanges)
     block.text = text
   }
   if (!total) throw new Error(`findReplace found no match for "${operation.find}".`)
@@ -587,26 +621,51 @@ function findChange(model: DocumentModel, changeId: string): DocumentChange {
   return change
 }
 
-/**
- * Rejecting restores `before` only when this change still describes the block's
- * current text — i.e. it is the latest pending change on that block. An earlier
- * pending change in a chain simply drops its record: its `before` is history the
- * surviving later change already supersedes.
- */
-function rejectChange(model: DocumentModel, changeId: string): void {
-  const change = findChange(model, changeId)
-  if (change.accepted) throw new Error(`Change already accepted: ${changeId}`)
-  const block = model.blocks.find((candidate) => candidate.id === change.blockId)
-  const laterPending = model.changes.some(
-    (candidate) =>
-      candidate.blockId === change.blockId &&
-      !candidate.accepted &&
-      candidate.id !== change.id &&
-      candidate.before === change.after
+/** Only the continuous pending suffix of each text or cell history can be undone. */
+export function pendingChains(model: DocumentModel): DocumentChange[][] {
+  if (!model.changes.length) return []
+  const chains = new Map<string, DocumentChange[]>()
+  for (const change of model.changes) {
+    const key = JSON.stringify([change.blockId, change.cell?.row, change.cell?.column])
+    if (change.accepted || change.superseded) {
+      chains.delete(key)
+      continue
+    }
+    const chain = chains.get(key)
+    if (chain && chain[chain.length - 1].after === change.before) chain.push(change)
+    else chains.set(key, [change])
+  }
+  const blocks = new Map(model.blocks.map((block) => [block.id, block]))
+  return [...chains.values()].filter((chain) => {
+    const { blockId, after, cell } = chain[chain.length - 1]
+    const block = blocks.get(blockId)
+    if (!block) return false
+    return block.type === "table"
+      ? cell && block.rows[cell.row]?.[cell.column] === after
+      : !cell && block.text === after
+  })
+}
+
+function rejectChanges(model: DocumentModel, changeId?: string): void {
+  if (changeId !== undefined && findChange(model, changeId).accepted)
+    throw new Error(`Change already accepted: ${changeId}`)
+  const blocks = new Map(model.blocks.map((block) => [block.id, block]))
+  for (const chain of pendingChains(model)) {
+    const target = changeId === undefined ? 0 : chain.findIndex((entry) => entry.id === changeId)
+    if (target < 0) continue
+    const { blockId, before, cell } = chain[target]
+    const next = chain[target + 1]
+    if (changeId !== undefined && next) {
+      next.before = before
+      continue
+    }
+    const block = blocks.get(blockId)!
+    if (block.type === "table") block.rows[cell!.row][cell!.column] = before
+    else block.text = before
+  }
+  model.changes = model.changes.filter((change) =>
+    changeId === undefined ? change.accepted : change.id !== changeId
   )
-  if (block && block.type !== "table" && !laterPending && block.text === change.after)
-    block.text = change.before
-  model.changes = model.changes.filter((candidate) => candidate.id !== changeId)
 }
 
 /** Longest outline entry text in a summary. */
@@ -755,7 +814,15 @@ export function validateDocument(model: DocumentModel): DocumentFinding[] {
       })
   }
   anchorIds.clear()
+  const reversible = new Set(pendingChains(model).flat())
   for (const change of model.changes) {
+    if (!change.accepted && ids.has(change.blockId) && !reversible.has(change))
+      findings.push({
+        severity: "warning",
+        code: "change.superseded",
+        message: `A newer edit superseded change ${change.id}. Rejecting it will preserve the newer content.`,
+        params: { id: change.id },
+      })
     if (anchorIds.has(change.id))
       findings.push({
         severity: "error",

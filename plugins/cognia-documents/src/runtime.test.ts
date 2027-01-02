@@ -6,7 +6,8 @@ jest.mock("./docx", () => ({
 
 import type { Artifact, ExportResult } from "@cognia/plugin-sdk"
 import manifestJson from "../plugin.json"
-import { importDocx, validateDocxRoundTrip } from "./docx"
+import { createDocumentTools } from "./tools"
+import { exportDocx, importDocx, validateDocxRoundTrip } from "./docx"
 import { createDocument, DOCUMENT_ARTIFACT_KIND } from "./model"
 import { createDocumentsRuntime, normalizeDocxName } from "./runtime"
 
@@ -252,11 +253,11 @@ it("lists and restores artifact versions", async () => {
     expectedVersion: 1,
     operations: [{ op: "replaceText", blockId: "b1", text: "v2 text" }],
   })
-  const list = runtime.listVersions("d1")
+  const list = await runtime.listVersions("d1")
   expect(list).toMatchObject({ ok: true, currentVersion: 2 })
   expect(list.versions).toHaveLength(1)
   expect(list.versions[0]).toMatchObject({ versionId: "v1", version: 1 })
-  const restored = runtime.restoreVersion({
+  const restored = await runtime.restoreVersion({
     artifactId: "d1",
     versionId: "v1",
     expectedVersion: 2,
@@ -285,6 +286,85 @@ it("surfaces transcript export failures", async () => {
     ok: false,
     error: "denied",
   })
+})
+
+it("stops before reopening a DOCX when generation outlasts the tool", async () => {
+  const { ctx, save } = makeCtx()
+  await createDocumentsRuntime(ctx).create({ title: "Plan", text: "x" })
+  const control = new AbortController()
+  jest.mocked(validateDocxRoundTrip).mockClear()
+  jest.mocked(exportDocx).mockImplementationOnce(async () => {
+    await Promise.resolve()
+    control.abort()
+    return Uint8Array.of(1)
+  })
+  const tool = createDocumentTools(ctx)[6]
+  await expect(
+    tool.execute({ artifactId: "d1" }, { config: {}, signal: control.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(validateDocxRoundTrip).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it("skips saving a DOCX if the last progress callback cancels the tool", async () => {
+  const { ctx, save } = makeCtx()
+  await createDocumentsRuntime(ctx).create({ title: "Plan", text: "x" })
+  const control = new AbortController()
+  const tool = createDocumentTools(ctx)[6]
+  await expect(
+    tool.execute(
+      { artifactId: "d1" },
+      {
+        config: {},
+        signal: control.signal,
+        reportProgress: (percent) => {
+          if (percent === 80) control.abort()
+        },
+      }
+    )
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each(["session", "bytes"])("stops a transcript cancelled during %s export", async (stage) => {
+  const { ctx, save, exportSession } = makeCtx()
+  const control = new AbortController()
+  const blob = new Blob()
+  const read = jest.spyOn(blob, "arrayBuffer").mockImplementation(async () => {
+    await Promise.resolve()
+    if (stage === "bytes") control.abort()
+    return new ArrayBuffer(1)
+  })
+  exportSession.mockImplementationOnce(async () => {
+    await Promise.resolve()
+    if (stage === "session") control.abort()
+    return { success: true, blob }
+  })
+  const tool = createDocumentTools(ctx)[9]
+  await expect(
+    tool.execute({}, { config: {}, sessionId: "s1", signal: control.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(exportSession).toHaveBeenCalledWith("s1", { format: "docx" })
+  expect(read).toHaveBeenCalledTimes(stage === "session" ? 0 : 1)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each([
+  ["documents_export_docx", { artifactId: "d1" }, "Plan.docx"],
+  ["documents_export_transcript", {}, "chat.docx"],
+] as const)("preserves the %s receipt on late cancellation", async (name, args, filename) => {
+  const { ctx, save } = makeCtx()
+  await createDocumentsRuntime(ctx).create({ title: "Plan", text: "x" })
+  const control = new AbortController()
+  save.mockImplementationOnce(async () => {
+    control.abort()
+    return { saved: true, platform: "web", location: "downloads" }
+  })
+  const tool = createDocumentTools(ctx).find((entry) => entry.name === name)!
+  await expect(
+    tool.execute(args, { config: {}, sessionId: "s1", signal: control.signal })
+  ).resolves.toMatchObject({ ok: true, saved: true, location: "downloads", filename })
+  expect(save).toHaveBeenCalledTimes(1)
 })
 
 it("aborts long-running operations when the signal fires", async () => {
@@ -431,5 +511,210 @@ it("reports what Markdown in an edit flattened", async () => {
   ).resolves.toMatchObject({
     version: 2,
     conversionNotes: ["Images were replaced by their alt text."],
+  })
+})
+
+it("requests artifact review for tool edits and returns the pending receipt unchanged", async () => {
+  const { ctx } = makeCtx()
+  const { artifactId } = await createDocumentsRuntime(ctx).create({ title: "Notes", text: "First" })
+  const api = (ctx as { artifact: import("@cognia/plugin-sdk").PluginArtifactAPI }).artifact
+  const current = api.getArtifact(artifactId)!
+  const write = jest
+    .spyOn(api, "updateArtifact")
+    .mockReturnValueOnce({ ...current, staged: "review" })
+  jest.mocked(api.openArtifact).mockClear()
+  const tool = createDocumentTools(ctx as never).find(
+    (entry) => entry.name === "documents_apply_operations"
+  )!
+  const receipt = await tool.execute(
+    { artifactId, expectedVersion: 1, operations: [{ op: "appendParagraph", text: "Proposed" }] },
+    { signal: new AbortController().signal } as never
+  )
+  expect(write).toHaveBeenCalledWith(
+    artifactId,
+    expect.objectContaining({ agentAuthored: true, expectedVersion: 1 })
+  )
+  expect(receipt).toMatchObject({ ok: true, artifactId, version: 1, staged: "review" })
+  expect(api.openArtifact).not.toHaveBeenCalled()
+  expect(api.getArtifact(artifactId)).toEqual(current)
+})
+
+it("keeps manual document edits out of the agent review flow", async () => {
+  const { ctx } = makeCtx()
+  const runtime = createDocumentsRuntime(ctx)
+  const { artifactId } = await runtime.create({ title: "Notes" })
+  const api = (ctx as { artifact: import("@cognia/plugin-sdk").PluginArtifactAPI }).artifact
+  const write = jest.spyOn(api, "updateArtifact")
+  const receipt = await runtime.apply({
+    artifactId,
+    expectedVersion: 1,
+    operations: [{ op: "appendParagraph", text: "Manual" }],
+  })
+  expect(receipt).toMatchObject({ version: 2, staged: "applied" })
+  expect(write.mock.calls[0][1].agentAuthored).toBeFalsy()
+})
+
+it.each([
+  ["create", 0, { title: "Result" }],
+  ["import", 1, { handle: "x" }],
+] as const)(
+  "%s forwards cancellation through the Host's asynchronous owner lookup",
+  async (_verb, index, args) => {
+    const { ctx } = makeCtx()
+    if (index === 1) {
+      jest.mocked(importDocx).mockResolvedValueOnce(createDocument("Result", "text"))
+    }
+    const control = new AbortController()
+    const api = (
+      ctx as unknown as { artifact: { createArtifact: jest.Mock; openArtifact: jest.Mock } }
+    ).artifact
+    const commit = jest.fn(() => "should-not-exist")
+    api.createArtifact.mockImplementationOnce(async (options: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      control.abort()
+      options.signal?.throwIfAborted()
+      return commit()
+    })
+    const tool = createDocumentTools(ctx as never)[index]
+    await expect(
+      tool.execute(args, { sessionId: "chat-a", signal: control.signal } as never)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(api.createArtifact.mock.calls[0][0].signal).toBe(control.signal)
+    expect(commit).not.toHaveBeenCalled()
+    expect(api.openArtifact).not.toHaveBeenCalled()
+  }
+)
+
+describe("history after reactivation", () => {
+  async function coldHistory() {
+    const { ctx, artifacts } = makeCtx()
+    const { artifactId } = await createDocumentsRuntime(ctx).create({ title: "History" })
+    const current = artifacts.get(artifactId)!
+    const saved = {
+      id: "v1",
+      artifactId,
+      title: "History",
+      content: current.content,
+      version: 1,
+      createdAt: new Date(),
+    }
+    current.version = 2
+    const listVersions = jest.fn(() => [])
+    const loadVersions = jest.fn(async (_id: string) => [saved])
+    const restoreVersion = jest.fn((_id: string, _version: string, expected: number) => {
+      if (current.version !== expected) throw new Error("version conflict")
+      return { ...current, version: expected + 1 }
+    })
+    const api = (ctx as Parameters<typeof createDocumentTools>[0]).artifact
+    Object.assign(api, { listVersions, loadVersions, restoreVersion })
+    const tools = createDocumentTools(ctx)
+    const list = (signal?: AbortSignal) => tools[7].execute({ artifactId }, { signal } as never)
+    const restore = (signal?: AbortSignal) =>
+      tools[8].execute({ artifactId, versionId: "v1", expectedVersion: 2 }, { signal } as never)
+    jest.mocked(api.openArtifact).mockClear()
+    return {
+      artifactId,
+      current,
+      saved,
+      list,
+      restore,
+      api,
+      listVersions,
+      loadVersions,
+      restoreVersion,
+    }
+  }
+  it("proposes an agent restore for review and preserves the live version", async () => {
+    const f = await coldHistory()
+    const before = { ...f.current }
+    f.restoreVersion.mockImplementationOnce(
+      (_id, _version, expected, options?: { agentAuthored?: boolean }) => {
+        if (!options?.agentAuthored) throw new Error("Agent request bypassed review")
+        return { ...f.current, version: expected, staged: "review" }
+      }
+    )
+    await expect(f.restore()).resolves.toMatchObject({
+      ok: true,
+      artifactId: f.artifactId,
+      version: 2,
+      staged: "review",
+    })
+    expect(f.current).toEqual(before)
+    expect(f.api.openArtifact).not.toHaveBeenCalled()
+  })
+  it("leaves the preview closed when the revision already matches", async () => {
+    const f = await coldHistory()
+    f.restoreVersion.mockReturnValueOnce(f.current)
+    await expect(f.restore()).resolves.toMatchObject({ version: 2, staged: "unchanged" })
+    expect(f.api.openArtifact).not.toHaveBeenCalled()
+  })
+
+  it("loads the persisted history independently for listing and restoring with a cold cache", async () => {
+    const f = await coldHistory()
+    await expect(f.list()).resolves.toMatchObject({
+      currentVersion: 2,
+      versions: [{ versionId: "v1", version: 1 }],
+    })
+    await expect(f.restore()).resolves.toMatchObject({ version: 3, staged: "applied" })
+    expect(f.api.openArtifact).toHaveBeenCalledWith(f.artifactId)
+    expect(f.loadVersions).toHaveBeenCalledTimes(2)
+    expect(f.loadVersions).toHaveBeenCalledWith(f.artifactId)
+    expect(f.listVersions).not.toHaveBeenCalled()
+    expect(f.restoreVersion).toHaveBeenCalledWith(f.artifactId, "v1", 2, { agentAuthored: true })
+  })
+  it("preserves an empty loaded history without falling back to stale memory", async () => {
+    const f = await coldHistory()
+    f.loadVersions.mockResolvedValue([])
+    Object.assign(f.api, { listVersions: jest.fn(() => [f.saved]) })
+    await expect(f.list()).resolves.toMatchObject({ versions: [] })
+    await expect(f.restore()).rejects.toThrow("version not found")
+    expect(f.restoreVersion).not.toHaveBeenCalled()
+  })
+  it.each(["list", "restore"] as const)(
+    "stops %s on cancellation before or during history loading",
+    async (action) => {
+      const f = await coldHistory()
+      await expect(f[action](AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" })
+      expect(f.loadVersions).not.toHaveBeenCalled()
+      const control = new AbortController()
+      f.loadVersions.mockImplementationOnce(async () => {
+        control.abort()
+        return [f.saved]
+      })
+      await expect(f[action](control.signal)).rejects.toMatchObject({ name: "AbortError" })
+      expect(f.restoreVersion).not.toHaveBeenCalled()
+      expect(f.api.openArtifact).not.toHaveBeenCalled()
+    }
+  )
+  it.each(["list", "restore"] as const)(
+    "rejects %s for a foreign version or a failed load",
+    async (action) => {
+      const f = await coldHistory()
+      f.loadVersions.mockResolvedValueOnce([{ ...f.saved, artifactId: "other" }])
+      await expect(f[action]()).rejects.toThrow(/different artifact/)
+      f.loadVersions.mockRejectedValueOnce(new Error("history unavailable"))
+      await expect(f[action]()).rejects.toThrow("history unavailable")
+      expect(f.listVersions).not.toHaveBeenCalled()
+      expect(f.restoreVersion).not.toHaveBeenCalled()
+    }
+  )
+  it("keeps the caller's expected version if another edit lands during loading", async () => {
+    const f = await coldHistory()
+    f.loadVersions.mockImplementationOnce(async () => {
+      f.current.version = 3
+      return [f.saved]
+    })
+    await expect(f.restore()).rejects.toThrow("version conflict")
+    expect(f.restoreVersion).toHaveBeenCalledWith(f.artifactId, "v1", 2, { agentAuthored: true })
+    expect(f.api.openArtifact).not.toHaveBeenCalled()
+  })
+  it("checks ownership again after the history read", async () => {
+    const f = await coldHistory()
+    f.loadVersions.mockImplementationOnce(async () => {
+      f.current.metadata!.plugin!.ownerPluginId = "other"
+      return [f.saved]
+    })
+    await expect(f.restore()).rejects.toThrow("not owned")
+    expect(f.restoreVersion).not.toHaveBeenCalled()
   })
 })
