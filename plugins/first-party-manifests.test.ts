@@ -94,7 +94,7 @@ const EXPECTED_WARNINGS: Record<string, readonly string[]> = {
   "clipboard-history": ["field_missing:tools"],
   // `tools[]` is declared in plugin.json now (discoverable before activation);
   // the workflow nodes stay imperative (`ctx.workflow.registerNode`).
-  "clipboard-tools": ["field_missing:workflow"],
+  "clipboard-tools": [],
   "cognia-appearance-demo": [],
   "cognia-anime-effort": [],
   "cognia-backend-refactor": [
@@ -103,7 +103,6 @@ const EXPECTED_WARNINGS: Record<string, readonly string[]> = {
     "field_missing:subagent",
     "field_missing:agent-team-template",
     "field_missing:workflow-template",
-    "field_missing:workflow",
   ],
   "cognia-builtin-characters": ["field_missing:character-pack"],
   // `vscodeIconThemes` is the only icon-theme field the manager hands to the
@@ -219,7 +218,7 @@ const EXPECTED_WARNINGS: Record<string, readonly string[]> = {
   "web-tools": ["field_missing:tools"],
   // No `commands` capability any more: the plugin declares no slash command.
   "workflow-ai": ["field_missing:tools"],
-  "workspace-tools": ["field_missing:tools", "field_missing:workflow"],
+  "workspace-tools": ["field_missing:tools"],
   // `tools[]` is declared in plugin.json now (discoverable before activation);
   // the rest stay on the module-manifest overlay (pack/skills/presets/
   // templates live in src/index.ts — a builtin has no fetchable JSON path).
@@ -229,7 +228,6 @@ const EXPECTED_WARNINGS: Record<string, readonly string[]> = {
     "field_missing:character-pack",
     "field_missing:agent-team-template",
     "field_missing:workflow-template",
-    "field_missing:workflow",
   ],
 }
 

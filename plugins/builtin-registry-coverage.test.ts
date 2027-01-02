@@ -51,6 +51,8 @@ const DISTRIBUTION_FILE = join(
  * reviewed decision, not an accident. Keyed by `plugin.json` id.
  */
 const INTENTIONALLY_UNBUNDLED: Readonly<Record<string, string>> = Object.freeze({
+  "cognia-mobile-dev":
+    "Desktop ZIP only. Device builds and tests require a local worktree and a selected native simulator.",
   "cognia-example-sync": "author reference plugin: public Host-owned sync, not bundled by default",
   "cognia-example-auth-provider": "author reference plugin, copy-paste template, not a default",
   "cognia-example-docs-provider": "author reference plugin, copy-paste template, not a default",

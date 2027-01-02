@@ -195,8 +195,7 @@ describe("AnimeEffortControl — the tier it writes", () => {
   })
 
   it("does not offer a depth the session's model cannot carry", async () => {
-    // A surface that folds everything above `high`. Offering Siege/Contingency
-    // here would name a depth the request never sends.
+    // Native DeepSeek accepts only low, high and max.
     currentSession = {
       id: "s1",
       thinkingLevel: "low",
@@ -207,17 +206,17 @@ describe("AnimeEffortControl — the tier it writes", () => {
     await userEvent.click(screen.getByRole("button", TRIGGER))
 
     const offered = screen.getAllByRole("radio").map((node) => node.getAttribute("data-level"))
-    expect(offered).toEqual(["off", "low", "medium", "high"])
-    expect(offered).not.toContain("max")
+    expect(offered).toEqual(["off", "low", "high", "max"])
+    expect(offered).not.toContain("xhigh")
     expect(offered).not.toContain("ultracode")
   })
 
   it("folds a persisted tier the surface cannot honour down to the one it can", async () => {
-    // The session keeps `max`; the dial must not advertise a depth this model
+    // The session keeps `xhigh`; the dial must not advertise a depth this model
     // will drop. The stored choice is untouched and reapplies on a capable model.
     currentSession = {
       id: "s1",
-      thinkingLevel: "max",
+      thinkingLevel: "xhigh",
       providerOverride: "deepseek",
       model: "deepseek-v4-pro",
     }
@@ -257,7 +256,7 @@ describe("AnimeEffortControl — the tier it writes", () => {
    * host's capability gate the dial would list five tiers and write an effort
    * the model discards.
    */
-  it.each(["deepseek-chat", "deepseek-reasoner"])("offers no depth on %s", (model) => {
+  it.each(["deepseek-chat"])("offers no depth on %s", (model) => {
     currentSession = {
       id: "s1",
       thinkingLevel: "medium",
@@ -270,6 +269,42 @@ describe("AnimeEffortControl — the tier it writes", () => {
       screen.getByRole("button", { name: "This model has no reasoning-depth control" })
     ).toBeDisabled()
   })
+
+  it("offers the host's native DeepSeek reasoning tiers and writes a matching request effort", async () => {
+    currentSession = {
+      id: "s1",
+      thinkingLevel: "low",
+      model: "deepseek-reasoner",
+      providerOverride: "deepseek",
+    }
+    render(<AnimeEffortControl {...SLOT_PROPS} />)
+    const trigger = screen.getByRole("button", { name: "Mind intensity: Recon" })
+    expect(trigger).toBeEnabled()
+    await userEvent.click(trigger)
+    expect(screen.getAllByRole("radio").map((node) => node.getAttribute("data-level"))).toEqual([
+      "off",
+      "low",
+      "high",
+      "max",
+    ])
+    await userEvent.click(screen.getByRole("radio", { name: /Assault/ }))
+    await waitFor(() =>
+      expect(updateSession).toHaveBeenCalledWith("s1", { effort: "high", thinkingLevel: "high" })
+    )
+  })
+
+  it.each(["deepseek-v4-pro", "deepseek-flash"])(
+    "saves the native max tier for %s",
+    async (model) => {
+      currentSession = { id: "s1", thinkingLevel: "high", model, providerOverride: "deepseek" }
+      render(<AnimeEffortControl {...SLOT_PROPS} />)
+      await userEvent.click(screen.getByRole("button", TRIGGER))
+      await userEvent.click(screen.getByRole("radio", { name: /Contingency/ }))
+      await waitFor(() =>
+        expect(updateSession).toHaveBeenCalledWith("s1", { effort: "max", thinkingLevel: "max" })
+      )
+    }
+  )
 
   it("scopes the portaled panel back into the plugin's own stylesheet root", async () => {
     render(<AnimeEffortControl {...SLOT_PROPS} />)
@@ -496,7 +531,9 @@ describe("AnimeEffortControl — keyboard", () => {
 
 describe("AnimeEffortControl — strings", () => {
   afterEach(() => {
-    unregisterPluginI18n(manifestJson.id)
+    act(() => {
+      unregisterPluginI18n(manifestJson.id)
+    })
   })
 
   it("reads the host's registered bundle ahead of its own English fallback", async () => {
