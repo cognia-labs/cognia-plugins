@@ -380,6 +380,11 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
   var badgeCount = typeof persisted.badgeCount === "number" ? persisted.badgeCount : 0;
   var probeRegistrationId = typeof persisted.probeRegistrationId === "string" ? persisted.probeRegistrationId : null;
   var workbenchState = null;
+  var contextRevision = 0;
+  var workbenchRevision = 0;
+  var pendingBadge = null;
+  var badgeRevision = 0;
+  var probePending = false;
 
   function $(id) { return document.getElementById(id); }
   function show(id, value) {
@@ -401,19 +406,36 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
     while (list.children.length > LOG_LIMIT) list.removeChild(list.lastChild);
   }
   function errorText(err) { return err && err.message ? err.message : String(err); }
-  function run(label, promise) {
-    promise
-      .then(function (result) { log(label + " -> " + JSON.stringify(result)); })
+  function run(label, promise, apply) {
+    return promise
+      .then(function (result) {
+        if (apply) apply(result);
+        log(label + " -> " + JSON.stringify(result));
+      })
       .catch(function (err) { log(label + " !! " + errorText(err), true); });
   }
   function renderPersisted() {
     show("persisted", { badgeCount: badgeCount, probeRegistrationId: probeRegistrationId });
   }
-  function save() {
+  function save(fields) {
+    renderPersisted();
     if (!webview) return;
-    webview.setState({ badgeCount: badgeCount, probeRegistrationId: probeRegistrationId });
+    if (webview.patchState) webview.patchState(fields);
+    else webview.setState({ badgeCount: badgeCount, probeRegistrationId: probeRegistrationId });
+  }
+  function setBadge(count) {
+    pendingBadge = count;
+    var revision = ++badgeRevision;
+    run("setBadge(" + count + ")", api.setBadge(PANEL_ID, count), function (ok) {
+      if (!ok) return;
+      badgeCount = count;
+      save({ badgeCount: count });
+    }).then(function () {
+      if (revision === badgeRevision) pendingBadge = null;
+    });
   }
   function syncProbeButtons() {
+    probePending = false;
     $("dispose").disabled = !probeRegistrationId;
     $("register").disabled = !!probeRegistrationId;
     $("reveal-probe").disabled = !probeRegistrationId;
@@ -453,8 +475,14 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
     var buttons = document.querySelectorAll("button");
     for (var i = 0; i < buttons.length; i++) buttons[i].disabled = true;
   } else {
-    api.onDidChangeActiveContext(function (context) { show("active-context", context); });
-    api.onDidChangeWorkbenchState(applyWorkbenchState);
+    api.onDidChangeActiveContext(function (context) {
+      contextRevision++;
+      show("active-context", context);
+    });
+    api.onDidChangeWorkbenchState(function (state) {
+      workbenchRevision++;
+      applyWorkbenchState(state);
+    });
     api.onDidChangeVisibility(function (payload) {
       var el = $("visibility");
       el.dataset.visible = String(payload.visible);
@@ -463,14 +491,10 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
     });
 
     $("badge").addEventListener("click", function () {
-      badgeCount += 1;
-      save();
-      run("setBadge(" + badgeCount + ")", api.setBadge(PANEL_ID, badgeCount));
+      setBadge((pendingBadge ?? badgeCount) + 1);
     });
     $("badge-clear").addEventListener("click", function () {
-      badgeCount = 0;
-      save();
-      run("setBadge(0)", api.setBadge(PANEL_ID, 0));
+      setBadge(0);
     });
     var revealButtons = document.querySelectorAll("[data-reveal]");
     for (var i = 0; i < revealButtons.length; i++) {
@@ -495,13 +519,20 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
       run("setPinned(" + next + ")", api.setPinned(next));
     });
     $("refresh").addEventListener("click", function () {
-      run("getActiveContext()", api.getActiveContext());
-      run("getWorkbenchState()", api.getWorkbenchState());
+      var contextRequest = ++contextRevision;
+      var workbenchRequest = ++workbenchRevision;
+      run("getActiveContext()", api.getActiveContext(), function (context) {
+        if (contextRevision === contextRequest) show("active-context", context);
+      });
+      run("getWorkbenchState()", api.getWorkbenchState(), function (state) {
+        if (workbenchRevision === workbenchRequest) applyWorkbenchState(state);
+      });
     });
     $("register").addEventListener("click", function () {
       // In-flight guard: the button re-enables only when the RPC settles, so a
       // double-click cannot register the same panel twice.
       var button = $("register");
+      probePending = true;
       button.disabled = true;
       api.register({
         id: PROBE_PANEL_ID,
@@ -516,7 +547,7 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
       })
         .then(function (registrationId) {
           probeRegistrationId = registrationId;
-          save();
+          save({ probeRegistrationId: probeRegistrationId });
           log("register(" + PROBE_PANEL_ID + ") -> " + registrationId);
         })
         .catch(function (err) { log("register !! " + errorText(err), true); })
@@ -526,13 +557,14 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
       var id = probeRegistrationId;
       if (!id) return;
       var button = $("dispose");
+      probePending = true;
       button.disabled = true;
       api.dispose(id)
         .then(function (ok) {
           // A stale id (the attachment outlived a frame remount) resolves
           // false — either way the frame stops tracking it.
           probeRegistrationId = null;
-          save();
+          save({ probeRegistrationId: probeRegistrationId });
           log("dispose(" + id + ") -> " + JSON.stringify(ok));
         })
         .catch(function (err) { log("dispose !! " + errorText(err), true); })
@@ -552,7 +584,7 @@ export function buildInspectorHtml(strings: InspectorStrings): string {
       var s = state || {};
       badgeCount = typeof s.badgeCount === "number" ? s.badgeCount : 0;
       probeRegistrationId = typeof s.probeRegistrationId === "string" ? s.probeRegistrationId : null;
-      if (api) syncProbeButtons();
+      if (api && !probePending) syncProbeButtons();
       renderPersisted();
     });
   }

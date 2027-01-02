@@ -2,7 +2,7 @@
   "id": "cognia-context-inspector",
   "name": "Context Inspector (Developer)",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Developer tool: a Context Workbench panel showing the live workbench state — the reference consumer for declarative webview-backed context panels. Off by default; enable it on the Plugins page.",
   "descriptionKey": "manifest.description",

@@ -1,3 +1,4 @@
+/** @jest-environment jsdom */
 import manifestJson from "../plugin.json"
 import {
   buildInspectorHtml,
@@ -215,5 +216,122 @@ describe("buildProbeHtml", () => {
   it("is self-contained — no external scripts or stylesheets", () => {
     expect(html).not.toMatch(/<script[^>]+src=/)
     expect(html).not.toMatch(/<link[^>]+href=/)
+  })
+})
+
+describe("running inspector document", () => {
+  function mount(shared: {
+    state: Record<string, unknown>
+    listeners: Set<(state: unknown) => void>
+  }) {
+    const doc = document.implementation.createHTMLDocument()
+    doc.body.innerHTML = buildInspectorHtml(EN)
+    let context!: (state: unknown) => void
+    let workbench!: (state: unknown) => void
+    const api = {
+      onDidChangeActiveContext: (next: typeof context) => {
+        context = next
+      },
+      onDidChangeWorkbenchState: (next: typeof workbench) => {
+        workbench = next
+      },
+      onDidChangeVisibility: jest.fn(),
+      setBadge: jest.fn(async () => true),
+      register: jest.fn(async () => "inspector#1"),
+      dispose: jest.fn(async () => true),
+      getActiveContext: jest.fn(async () => ({ sessionId: "second" })),
+      getWorkbenchState: jest.fn(async () => ({
+        sessionId: "second",
+        ownsActivePanel: true,
+        userPinned: true,
+        mode: "wide",
+      })),
+    }
+    const webview = {
+      getState: () => shared.state,
+      setState: (state: Record<string, unknown>) => {
+        shared.state = state
+      },
+      patchState: (change: Record<string, unknown>) => {
+        shared.state = { ...shared.state, ...change }
+        for (const fn of shared.listeners) fn(shared.state)
+      },
+      onDidChangeState: (fn: (state: unknown) => void) => shared.listeners.add(fn),
+    }
+    const client = {
+      acquireCogniaContextPanelApi: () => api,
+      acquireCogniaWebviewApi: () => webview,
+    }
+    new Function("window", "document", doc.querySelector("script")!.textContent!)(client, doc)
+    const element = (id: string) => doc.getElementById(id) as HTMLButtonElement
+    return {
+      api,
+      element,
+      context,
+      workbench,
+      click: async (id: string) => {
+        element(id).click()
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+      },
+    }
+  }
+  const initial = () => ({ state: {}, listeners: new Set<(state: unknown) => void>() })
+
+  it("updates its persisted preview for badge, reset, registration and disposal", async () => {
+    const f = mount(initial())
+    await f.click("badge")
+    expect(JSON.parse(f.element("persisted").textContent!)).toMatchObject({ badgeCount: 1 })
+    await f.click("badge-clear")
+    expect(JSON.parse(f.element("persisted").textContent!)).toMatchObject({ badgeCount: 0 })
+    await f.click("register")
+    expect(f.element("persisted").textContent).toContain("inspector#1")
+    await f.click("dispose")
+    expect(f.element("persisted").textContent).not.toContain("inspector#1")
+  })
+
+  it("keeps the persisted badge unchanged when the Host declines an update", async () => {
+    const shared = initial()
+    const f = mount(shared)
+    f.api.setBadge.mockResolvedValueOnce(false)
+    await f.click("badge")
+    expect(shared.state).toEqual({})
+    await f.click("badge")
+    expect(shared.state).toEqual({ badgeCount: 1 })
+  })
+
+  it("keeps a live probe manageable from a sibling and a remount after editing the badge", async () => {
+    const shared = initial()
+    const a = mount(shared),
+      b = mount(shared)
+    await a.click("register")
+    await b.click("badge")
+    expect(shared.state).toEqual({ probeRegistrationId: "inspector#1", badgeCount: 1 })
+    const c = mount(shared)
+    for (const f of [a, b, c]) expect(f.element("dispose").disabled).toBe(false)
+    await c.click("dispose")
+    expect(c.api.dispose).toHaveBeenCalledWith("inspector#1")
+    for (const f of [a, b, c]) expect(f.element("dispose").disabled).toBe(true)
+    expect(shared.state).toEqual({ probeRegistrationId: null, badgeCount: 1 })
+  })
+
+  it("reconciles missed events on refresh without superseding more recent events", async () => {
+    const f = mount(initial())
+    f.context({ sessionId: "first" })
+    f.workbench({ sessionId: "first", ownsActivePanel: false })
+    await f.click("refresh")
+    expect(f.element("active-context").textContent).toContain("second")
+    expect(f.element("workbench-state").textContent).toContain("second")
+    expect(f.element("chip-mode").textContent).toContain("wide")
+    expect(f.element("pin").disabled).toBe(false)
+    expect(f.element("pin").getAttribute("aria-pressed")).toBe("true")
+    const refresh = f.click("refresh")
+    f.context({ sessionId: "third" })
+    f.workbench({ sessionId: "third", ownsActivePanel: false })
+    await refresh
+    expect(f.element("active-context").textContent).toContain("third")
+    expect(f.element("workbench-state").textContent).toContain("third")
+    expect(f.element("pin").disabled).toBe(true)
   })
 })
