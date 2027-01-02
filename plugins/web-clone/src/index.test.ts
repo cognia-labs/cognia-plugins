@@ -116,9 +116,9 @@ describe("parseWebCloneArgs", () => {
 })
 
 describe("resolveOutput", () => {
-  it("passes an absolute path through", () => {
-    expect(resolveOutput(parseWebCloneArgs("https://x/ -o /abs/out"), "/repo", "1")).toBe(
-      "/abs/out"
+  it("allows an absolute output inside the workspace", () => {
+    expect(resolveOutput(parseWebCloneArgs("https://x/ -o /repo/abs/out"), "/repo", "1")).toBe(
+      "/repo/abs/out"
     )
   })
   it("joins a relative explicit output under the workspace", () => {
@@ -161,12 +161,13 @@ describe("resolveOutput", () => {
       resolveOutput(parseWebCloneArgs("https://x/ -o out/../../../etc/passwd"), "/repo", "1")
     ).toThrow(/must stay inside the workspace/)
   })
-  it("still honours an absolute -o as the documented escape hatch", () => {
-    // Absolute paths deliberately bypass the workspace (the no-workspace error
-    // tells the user to pass one), so `..` inside them grants nothing new.
-    expect(resolveOutput(parseWebCloneArgs("https://x/ -o /abs/out"), "/repo", "1")).toBe(
-      "/abs/out"
+  it("rejects absolute paths outside the active project", () => {
+    expect(() => resolveOutput(parseWebCloneArgs("https://x/ -o /abs/out"), "/repo", "1")).toThrow(
+      /must stay inside the workspace/
     )
+    expect(
+      resolveOutput(parseWebCloneArgs('https://x/ -o "C:\\repo\\my site"'), "C:\\repo\\", "1")
+    ).toBe("C:\\repo\\my site")
   })
   it("still allows a legitimate nested relative output", () => {
     expect(resolveOutput(parseWebCloneArgs("https://x/ -o out/site.a"), "/repo", "1")).toBe(
@@ -192,7 +193,7 @@ describe("resolveOutput", () => {
 describe("resolveInputPath", () => {
   it("confines a relative --convert path under the workspace", () => {
     expect(resolveInputPath("snapshots/site", "/repo")).toBe("/repo/snapshots/site")
-    expect(resolveInputPath("/abs/snap", "/repo")).toBe("/abs/snap")
+    expect(() => resolveInputPath("/abs/snap", "/repo")).toThrow(/must stay inside/)
     expect(() => resolveInputPath("../outside", "/repo")).toThrow(/must stay inside/)
     expect(() => resolveInputPath("snap", null)).toThrow(/no open project/)
     expect(() => resolveInputPath("~/snaps", "/repo")).toThrow(/not expanded/)
@@ -599,6 +600,34 @@ describe("plugin definition", () => {
     )
   })
 
+  it("preserves tokenized paths and reports output conflicts without retrying", async () => {
+    mockInvoke.mockResolvedValue({ ok: false, code: "blocked", error: "Output already exists" })
+    const hooks = (await webClonePlugin.activate(makeCtx())) as unknown as Hooks
+    const result = await hooks.onCommand("web-clone", [
+      "--convert",
+      "old site",
+      "--output",
+      "new site",
+    ])
+    expect(mockInvoke).toHaveBeenCalledTimes(1)
+    expect(mockInvoke).toHaveBeenCalledWith(
+      "web_clone",
+      {
+        job: expect.objectContaining({
+          options: expect.objectContaining({
+            convertLocal: "/repo/old site",
+            output: "/repo/new site",
+          }),
+        }),
+      },
+      expect.any(Object)
+    )
+    expect(result).toMatchObject({
+      handled: true,
+      message: expect.stringMatching(/already exists/),
+    })
+  })
+
   it("hands the command's signal and progress sink to the run", async () => {
     mockInvoke.mockResolvedValue({
       ok: true,
@@ -674,5 +703,73 @@ describe("plugin definition", () => {
 
   it("defaults the exported helpers to the English bundle from plugin.json", () => {
     expect(englishWebCloneT("desktopOnly")).toBe(manifestJson.i18n.locales.en.desktopOnly)
+  })
+})
+
+describe("workspace-aware snapshot arguments", () => {
+  it("preserves quoted paths and ordinary Windows separators", () => {
+    expect(
+      parseWebCloneArgs(`--convert "Saved page/first copy" --output='Next version'`)
+    ).toMatchObject({ convertLocal: "Saved page/first copy", output: "Next version", errors: [] })
+    expect(parseWebCloneArgs(`https://x.test/ -o "C:\\repo\\my site"`)).toMatchObject({
+      url: "https://x.test/",
+      output: "C:\\repo\\my site",
+      errors: [],
+    })
+    expect(parseWebCloneArgs("https://x.test/O'Brien -o 'new site'")).toMatchObject({
+      url: "https://x.test/O'Brien",
+      output: "new site",
+      errors: [],
+    })
+    expect(parseWebCloneArgs('--convert ""').errors).toContainEqual({
+      code: "missingValue",
+      flag: "--convert",
+    })
+    expect(parseWebCloneArgs('--output=""').errors).toContainEqual({
+      code: "missingValue",
+      flag: "--output",
+    })
+    expect(parseWebCloneArgs(`--convert 'incomplete path`).errors).toContainEqual({
+      code: "unclosedQuote",
+    })
+  })
+
+  it("does not advise an absolute path, or invoke the host, without a project", async () => {
+    const invoke = jest.fn()
+    const result = await runWebCloneCommand("https://x.test/ -o /abs/site", {
+      invoke,
+      rootDir: () => null,
+      now: () => 1,
+    })
+    expect(result.message).toMatch(/open a project/)
+    expect(result.message).not.toMatch(/absolute path/i)
+    expect(invoke).not.toHaveBeenCalled()
+    expect(() => resolveInputPath("/abs/snap", null)).toThrow(/no open project/)
+  })
+
+  it("never selects the project root or a conversion source as the output", async () => {
+    for (const command of [
+      "https://x.test/ -o .",
+      "--convert site -o ./site",
+      "https://x.test/ -o /repo",
+    ]) {
+      const invoke = jest.fn()
+      const result = await runWebCloneCommand(command, {
+        invoke,
+        rootDir: () => "/repo",
+        now: () => 1,
+      })
+      expect(result.ok).toBe(false)
+      expect(result.message).toMatch(/new output/i)
+      expect(invoke).not.toHaveBeenCalled()
+    }
+  })
+
+  it("requires absolute paths to be scoped to the same project as the host", () => {
+    expect(resolveInputPath("/repo/in", "/repo")).toBe("/repo/in")
+    expect(() => resolveInputPath("/repo-other/in", "/repo")).toThrow(/must stay inside/)
+    expect(() =>
+      resolveOutput(parseWebCloneArgs("https://x.test/ -o /repo/../out"), "/repo", "1")
+    ).toThrow(/must stay inside/)
   })
 })

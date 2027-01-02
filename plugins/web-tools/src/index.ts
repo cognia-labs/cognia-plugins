@@ -200,6 +200,16 @@ async function webFetch(
   )
 }
 
+type Download = PluginContext["network"]["download"]
+type DownloadOptions = NonNullable<Parameters<Download>[2]> & { signal: AbortSignal }
+type DownloadReceipt = Awaited<ReturnType<Download>> & { confirmation?: "written" | "handed-off" }
+
+function derivedDesktopFilename(name: string) {
+  const dot = name.lastIndexOf(".")
+  const split = dot > 0 ? dot : name.length
+  return `${name.slice(0, split)}-${crypto.randomUUID()}${name.slice(split)}`
+}
+
 async function webDownload(
   args: Record<string, unknown>,
   ctx: PluginContext,
@@ -214,7 +224,13 @@ async function webDownload(
     return failure("web_download cannot save files from the mobile shell")
   }
 
-  const filename = sanitizeFilename(optionalString(args.filename) ?? basenameFromUrl(url))
+  const { signal } = callCtx
+  const cancelled = () => ({ ...failure("web_download was cancelled"), cancelled: true })
+  if (signal?.aborted) return cancelled()
+  const suppliedName = optionalString(args.filename)?.trim()
+  const basename = sanitizeFilename(suppliedName || basenameFromUrl(url))
+  const filename =
+    ctx.capabilities.tauri && !suppliedName ? derivedDesktopFilename(basename) : basename
   const rawDir = optionalString(args.directory) ?? callSetting(callCtx, "downloadDirectory", "")
   let dir = ""
   if (rawDir) {
@@ -222,24 +238,30 @@ async function webDownload(
     if (!scoped.ok) return failure(scoped.error)
     dir = scoped.dir
   }
-  const destPath = dir ? `${dir}/${filename}` : filename
+  const destPath = ctx.capabilities.tauri && dir ? `${dir}/${filename}` : filename
 
   try {
     // `ctx.network.download`, not a manual `fetch` + `fs.writeFile`: the Rust
     // gateway streams the body as real BYTES into `<plugin>/data/<destPath>`
     // (`resolve_scoped` rejects traversal server-side), while the browser
     // fallback lands in the user's download folder.
-    const res = await ctx.network.download(url, destPath)
+    const options: DownloadOptions | undefined = signal ? { signal } : undefined
+    const res: DownloadReceipt = options
+      ? await ctx.network.download(url, destPath, options)
+      : await ctx.network.download(url, destPath)
+    const confirmation = res.confirmation ?? (ctx.capabilities.tauri ? "written" : "handed-off")
     return {
       ok: true as const,
       path: res.path,
       bytes: res.size,
       ...(res.contentType ? { contentType: res.contentType } : {}),
-      savedTo: ctx.capabilities.tauri
-        ? ("plugin-data-dir" as const)
-        : ("browser-download" as const),
+      confirmation,
+      savedTo:
+        confirmation === "written" ? ("plugin-data-dir" as const) : ("browser-download" as const),
     }
   } catch (err) {
+    if ((err instanceof DOMException || err instanceof Error) && err.name === "AbortError")
+      return cancelled()
     return failure(errorMessage(err))
   }
 }
@@ -252,10 +274,42 @@ interface FetchedPage {
   body?: string
 }
 
+function pageText(page: FetchedPage | undefined) {
+  if (page?.ok === false) return ""
+  return optionalString(page?.text)?.trim() || optionalString(page?.body)?.trim() || ""
+}
+
+const FETCH_EVENT_NAMES = new Set(["web_fetch", "WebFetch", "mcp__cognia-plugin-tools__web_fetch"])
+
+function fetchedPageText(result: unknown) {
+  const payload = Array.isArray(result)
+    ? result
+        .filter((block) => block?.type === "text")
+        .map((block) => block.text)
+        .join("\n")
+    : result
+  if (typeof payload !== "string") return pageText(payload as FetchedPage)
+  try {
+    return pageText(JSON.parse(payload) as FetchedPage)
+  } catch {
+    return ""
+  }
+}
+
+function hasRejectedStructure(text: string): boolean {
+  if (/```(?:json\b|\s*[\[{])|\{\s*["}]/i.test(text)) return true
+  if (!text.trimStart().startsWith("[")) return false
+  try {
+    return Array.isArray(JSON.parse(text))
+  } catch {
+    return false
+  }
+}
+
 type PageOutcome =
   | { kind: "ok"; url: string; body: string }
   | { kind: "failed"; url: string; error: string }
-  | { kind: "disabled"; error: string }
+  | { kind: "blocked"; error: string }
 
 /**
  * `web_research` — a dogfood of the plugin Agent SDK (ADR-0026 §Agent-SDK):
@@ -303,7 +357,7 @@ async function webResearch(
   // 1. Gather source text through the same first-class fetch core, distilled
   //    per-source against the query so long pages collapse to the relevant
   //    part instead of filling the corpus with boilerplate.
-  let disabledError: string | null = null
+  let blockedError: string | null = null
   const outcomes = await mapWithConcurrency<string, PageOutcome>(
     urls,
     RESEARCH_FETCH_CONCURRENCY,
@@ -314,19 +368,16 @@ async function webResearch(
           ctx,
           callCtx
         )) as FetchedPage | undefined
-        // The kill switch is about the whole run, not this one URL: gathering
-        // empty bodies from every source would answer from nothing and hide why.
-        if (fetched?.code === "web-disabled") {
-          disabledError = fetched.error ?? "Web tools are disabled in Settings."
-          return { kind: "disabled", error: disabledError }
+        if (
+          fetched?.code === "web-disabled" ||
+          fetched?.code === "rate-limited" ||
+          fetched?.code === "not-author-callable"
+        ) {
+          blockedError = fetched.error ?? fetched.code
+          return { kind: "blocked", error: blockedError }
         }
-        const body =
-          typeof fetched?.text === "string"
-            ? fetched.text
-            : typeof fetched?.body === "string"
-              ? fetched.body
-              : ""
-        if (fetched?.ok === false || !body) {
+        const body = pageText(fetched)
+        if (!body) {
           return { kind: "failed", url, error: fetched?.error ?? "no readable content" }
         }
         return { kind: "ok", url, body }
@@ -336,9 +387,9 @@ async function webResearch(
         return { kind: "failed", url, error: message }
       }
     },
-    () => disabledError !== null || signal?.aborted === true
+    () => blockedError !== null || signal?.aborted === true
   )
-  if (disabledError !== null) return failure(disabledError)
+  if (blockedError !== null) return failure(blockedError)
   if (signal?.aborted) return cancelled()
 
   const gathered: Array<{ url: string; body: string }> = []
@@ -355,7 +406,9 @@ async function webResearch(
   // run. One frame for the whole block, matching how the core frames a payload.
   const prompt = corpus
     ? `Research question: ${query}\n\nSources:\n${wrapUntrustedContent(corpus)}`
-    : `Research question: ${query}`
+    : urls.length
+      ? `Research question: ${query}\n\nNo seed page was readable. Use web_fetch for evidence.\n${wrapUntrustedContent(urls.join("\n"))}`
+      : `Research question: ${query}`
 
   // 2-4. Summarize as a structured, PII-gated, streaming run. `toolsEnabled`
   // + `allowedTools` are a pair — without the former the run lands on the
@@ -369,7 +422,7 @@ async function webResearch(
       schema: {
         type: "object",
         properties: {
-          summary: { type: "string" },
+          summary: { type: "string", minLength: 1 },
           sources: {
             type: "array",
             items: {
@@ -405,8 +458,13 @@ async function webResearch(
   // long summary flooded the plugin log one token at a time. A hiccup while
   // draining must not abort an otherwise-fine run; the authoritative outcome
   // comes from `run.result` below.
+  const followUpFetched = new Set<string>()
   try {
     for await (const event of run) {
+      if (event.type === "tool-result" && FETCH_EVENT_NAMES.has(event.toolName) && !event.isError) {
+        const url = optionalString(event.input?.url)
+        if (url && fetchedPageText(event.result)) followUpFetched.add(url)
+      }
       if (event.type === "text-delta") ctx.logger.debug(event.delta)
     }
   } catch (err) {
@@ -423,8 +481,33 @@ async function webResearch(
     return signal?.aborted ? cancelled() : failure(errorMessage(err))
   }
 
+  if (signal?.aborted) return cancelled()
+  const structured = result.object != null
+  const summary = structured ? (result.object as { summary?: unknown }).summary : result.text
+  if (typeof summary !== "string" || !summary.trim())
+    return failure("research produced an empty summary")
+  if (!structured && result.parseError && hasRejectedStructure(summary)) {
+    return failure("research produced an invalid structured summary")
+  }
+  const evidence = supplied.length
+    ? "supplied"
+    : followUpFetched.size
+      ? "tool-fetched"
+      : "unverified"
+  if (urls.length && evidence === "unverified") {
+    return {
+      ...failure("No web evidence was available for the supplied URLs."),
+      evidence,
+      failed,
+      supplied,
+      fetched: gathered.map((page) => page.url),
+    }
+  }
   return {
     ok: true as const,
+    format: structured ? "structured" : "text",
+    evidence,
+    ...(followUpFetched.size ? { followUpFetched: [...followUpFetched] } : {}),
     channel: result.channel,
     toolsAvailable: result.toolsAvailable,
     ...(result.finishReason ? { finishReason: result.finishReason } : {}),
@@ -504,7 +587,7 @@ function buildTools(ctx: PluginContext) {
       definition: {
         name: "web_download",
         description:
-          "Download a URL to disk. Desktop saves into the plugin's data folder (optional `directory` is a relative subfolder inside it); a plain browser triggers a download. Not supported on mobile.",
+          "Download a URL. Desktop writes a new file in the plugin folder and returns the actual path. A browser receives the suggested filename and manages the download. Mobile is unsupported.",
         // Writes a file the user did not pick, from a URL the model chose.
         requiresApproval: true,
         timeoutMs: WEB_DOWNLOAD_TIMEOUT_MS,
@@ -516,7 +599,7 @@ function buildTools(ctx: PluginContext) {
             filename: {
               type: "string",
               description:
-                "Filename to save as (basename only; derived from the URL when omitted).",
+                "Suggested basename. Desktop adds a unique suffix to names derived from the URL.",
             },
             directory: {
               type: "string",
@@ -571,7 +654,7 @@ export default definePlugin({
         // Speaks only for THIS plugin's tools. Whether the host's promoted
         // web_search / web_fetch can run is the host's own answer.
         provide: () =>
-          "web_download saves a URL to disk; web_research summarizes one or more URLs into a cited answer.",
+          "web_download writes a desktop file or hands the download to the browser. web_research summarizes available page evidence.",
       })
     )
     for (const tool of buildTools(ctx)) ctx.agent.registerTool(tool)

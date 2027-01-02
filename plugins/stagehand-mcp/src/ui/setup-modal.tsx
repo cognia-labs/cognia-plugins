@@ -69,8 +69,19 @@ type EnvState =
   | { status: "running" }
   | { status: "ready"; node: string; npx: string }
   | { status: "missing" }
+  | { status: "invalid" }
+  | { status: "unsupported"; node: string }
   | { status: "unavailable" }
   | { status: "error" }
+
+const VERSION = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+
+function versionMajor(version: string): number | undefined {
+  const parts = VERSION.exec(version)
+  if (!parts || !parts.slice(1).every((part) => Number.isSafeInteger(Number(part))))
+    return undefined
+  return Number(parts[1])
+}
 
 const DOCS_URL = "https://docs.browserbase.com/integrations/mcp/introduction"
 
@@ -95,10 +106,19 @@ export function StagehandSetupModal({ onClose, args }: PluginModalProps) {
         shell.execute("node", { args: ["--version"] }),
         shell.execute("npx", { args: ["--version"] }),
       ])
-      if (node.success && npx.success) {
-        setEnv({ status: "ready", node: node.stdout.trim(), npx: npx.stdout.trim() })
-      } else {
+      if (!node.success || !npx.success) {
         setEnv({ status: "missing" })
+        return
+      }
+      const nodeVersion = node.stdout.trim()
+      const npxVersion = npx.stdout.trim()
+      const major = versionMajor(nodeVersion)
+      if (major === undefined || versionMajor(npxVersion) === undefined) {
+        setEnv({ status: "invalid" })
+      } else if (major < 18) {
+        setEnv({ status: "unsupported", node: nodeVersion })
+      } else {
+        setEnv({ status: "ready", node: nodeVersion, npx: npxVersion })
       }
     } catch {
       // Consent denied or the allowlist rejected the command — the check
@@ -190,20 +210,28 @@ export function StagehandSetupModal({ onClose, args }: PluginModalProps) {
           className={cn(
             "mt-2 text-xs",
             env.status === "ready" && "text-success",
-            (env.status === "missing" || env.status === "error") && "text-destructive",
+            (env.status === "missing" ||
+              env.status === "error" ||
+              env.status === "invalid" ||
+              env.status === "unsupported") &&
+              "text-destructive",
             (env.status === "idle" || env.status === "unavailable" || env.status === "running") &&
               "text-muted-foreground"
           )}
         >
           {env.status === "ready"
             ? t("modal.env.ready", { node: env.node, npx: env.npx })
-            : env.status === "missing"
-              ? t("modal.env.missing")
-              : env.status === "unavailable" || !shell
-                ? t("modal.env.unavailable")
-                : env.status === "error"
-                  ? t("modal.env.error")
-                  : t("modal.env.hint")}
+            : env.status === "unsupported"
+              ? t("modal.env.unsupported", { node: env.node })
+              : env.status === "invalid"
+                ? t("modal.env.invalid")
+                : env.status === "missing"
+                  ? t("modal.env.missing")
+                  : env.status === "unavailable" || !shell
+                    ? t("modal.env.unavailable")
+                    : env.status === "error"
+                      ? t("modal.env.error")
+                      : t("modal.env.hint")}
         </p>
       </section>
 

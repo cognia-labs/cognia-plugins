@@ -95,31 +95,25 @@ function framedPage<T extends { title?: unknown }>(page: T): T {
     : page
 }
 
-/**
- * Last known page URL per conversation — a fallback for when the live URL is
- * unreadable (preview not open yet / document mid-swap).
- *
- * Per conversation because each conversation drives its own page (ADR-0214):
- * one plugin-wide value let a background task's URL decide the route, and the
- * trust tier, of another conversation's next call.
- *
- * A conversation with nothing recorded has no URL rather than a localhost
- * literal, because the seed decides a trust tier: an unknown page resolves to
- * `public` / untrusted, which is the safe direction.
- */
-const lastUrls = new Map<string, string>()
+interface PageBinding {
+  key: string
+  choice: BackendChoice
+  backend: Engine["backend"]
+  url: string
+  pageId?: string
+  needsSnapshot: boolean
+}
+
+type ActiveRoute = Route & { page: PageBinding }
+
+const activePages = new Map<string, PageBinding>()
+const selections = new Map<string, symbol>()
 /** Keep only the most recent YAML baselines. JSON lookups do not opt in. */
 const MAX_DIFF_SESSIONS = 8
 const lastSnapshots = new Map<string, BrowserSnapshot>()
 let browser: PluginContext["browser"] | undefined
 let ui: PluginContext["ui"] | undefined
 let i18n: PluginContext["i18n"] | undefined
-
-/**
- * Per-chat backend choice made with `browser_open`. Absent means `auto`: the
- * router decides from the target URL.
- */
-const backendChoices = new Map<string, Exclude<BackendChoice, "auto">>()
 
 /**
  * `ctx.session`, captured at activation. Only the FALLBACK for a call that
@@ -134,17 +128,38 @@ type ToolCallContext = Parameters<PluginToolRegistration["execute"]>[1]
 
 function callSessionId(callCtx: ToolCallContext | undefined): string | undefined {
   const fromCall = callCtx?.sessionId
-  if (typeof fromCall === "string" && fromCall.length > 0) return fromCall
+  if (typeof fromCall === "string") return fromCall || undefined
   const focused = session?.getCurrentSessionId()
   return typeof focused === "string" && focused.length > 0 ? focused : undefined
 }
 
-function lastUrlFor(callCtx: ToolCallContext | undefined): string | null {
-  return lastUrls.get(callSessionId(callCtx) ?? "") ?? null
+function pageKey(callCtx: ToolCallContext | undefined): string {
+  return callSessionId(callCtx) ?? ""
 }
 
-function rememberUrl(callCtx: ToolCallContext | undefined, url: string): void {
-  lastUrls.set(callSessionId(callCtx) ?? "", url)
+function lastUrlFor(callCtx: ToolCallContext | undefined): string | null {
+  return activePages.get(pageKey(callCtx))?.url || null
+}
+
+function staleSelection(): Error {
+  return Object.assign(
+    new Error("The browser page changed. Call browser_snapshot for fresh refs."),
+    {
+      code: "browser_page_changed",
+    }
+  )
+}
+
+function startSelection(key: string) {
+  const id = Symbol()
+  selections.set(key, id)
+  return () => {
+    if (selections.get(key) !== id) throw staleSelection()
+  }
+}
+
+function assertCurrent(page: PageBinding): void {
+  if (activePages.get(page.key) !== page) throw staleSelection()
 }
 
 /**
@@ -157,40 +172,62 @@ function browserApi(): BrowserApi {
   return browser
 }
 
-/**
- * Routing context for one call: the domain grant (the only door to the cloud
- * browser for a public site) and the chat's backend choice.
- */
-function routingContext(url: string, callCtx: ToolCallContext | undefined) {
-  const sessionId = callSessionId(callCtx)
-  const choice = sessionId ? backendChoices.get(sessionId) : undefined
-  return {
+function routeFor(key: string, url: string, choice: BackendChoice): Route {
+  return browserApi().routeEngine(url, {
     domainAuthorized: browserApi().isDomainAuthorized(url),
-    ...(choice ? { backendPreference: choice } : {}),
-    ...(sessionId ? { chatSessionId: sessionId } : {}),
-  }
+    ...(choice !== "auto" ? { backendPreference: choice } : {}),
+    ...(key ? { chatSessionId: key } : {}),
+  })
 }
 
-/** Route for `url` (the TARGET of the next call), defaulting to the last known page. */
-function engineFor(callCtx: ToolCallContext | undefined, url?: string): Route {
-  const target = url ?? lastUrlFor(callCtx) ?? ""
-  return browserApi().routeEngine(target, routingContext(target, callCtx))
+function bindPage(
+  key: string,
+  route: Route,
+  choice: BackendChoice,
+  url: string,
+  needsSnapshot: boolean,
+  pageId?: string
+): ActiveRoute {
+  const page: PageBinding = {
+    key,
+    choice,
+    url,
+    needsSnapshot,
+    pageId,
+    backend: route.backend ?? route.engine.backend,
+  }
+  lastSnapshots.delete(key)
+  activePages.set(key, page)
+  return { ...route, page }
 }
 
-/**
- * Resolve the route from the page's LIVE URL, not the last URL the model asked
- * for — the page may have redirected (or the human navigated) to a different
- * origin since, and the trust tier must follow the actual content.
- */
-async function currentRoute(callCtx: ToolCallContext | undefined): Promise<Route> {
-  const { engine } = engineFor(callCtx)
-  try {
-    const { url } = await engine.getPage()
-    if (url) rememberUrl(callCtx, url)
-  } catch {
-    // Page not open / mid-navigation: fall back to the last known URL.
-  }
+function engineFor(callCtx: ToolCallContext | undefined): ActiveRoute {
+  const key = pageKey(callCtx)
+  const page = activePages.get(key)
+  if (!page) return bindPage(key, routeFor(key, "", "auto"), "auto", "", false)
+  const route = routeFor(key, page.url, page.backend)
+  if ((route.backend ?? route.engine.backend) !== page.backend) throw staleSelection()
+  return { ...route, page }
+}
+
+async function currentRoute(callCtx: ToolCallContext | undefined): Promise<ActiveRoute> {
+  const { engine, page } = engineFor(callCtx)
+  const live = await engine.getPage().catch(() => null)
+  assertCurrent(page)
+  if (live?.url) page.url = live.url
   return engineFor(callCtx)
+}
+
+async function readSnapshot(
+  { engine, page }: ActiveRoute,
+  options?: Parameters<Engine["snapshot"]>[0]
+): Promise<BrowserSnapshot> {
+  assertCurrent(page)
+  const snapshot = await engine.snapshot(options)
+  assertCurrent(page)
+  if (snapshot.url) page.url = snapshot.url
+  page.needsSnapshot = false
+  return snapshot
 }
 
 /** Clamp a model-supplied wait budget; `undefined` keeps the engine default. */
@@ -253,13 +290,14 @@ function parseSelectionForRef(value: unknown): SelectionForRefResult {
   }
 }
 
-function unsettled(timedOut: boolean) {
+function unsettled(timedOut: boolean, error?: unknown) {
   return {
     ok: false,
     code: "browser_page_unsettled",
     actionSent: true,
     settled: false,
     timedOut,
+    ...(error !== undefined ? { observationError: toolFailure(error) } : {}),
     retryable: false,
     error:
       "Action sent, but the document did not settle. Inspect the page before taking any further action. Do not repeat the action automatically.",
@@ -267,7 +305,7 @@ function unsettled(timedOut: boolean) {
 }
 
 async function withSnapshot(
-  engine: Engine,
+  route: ActiveRoute,
   result: Record<string, unknown>,
   initialDelayMs?: number,
   skipWait = false
@@ -279,12 +317,20 @@ async function withSnapshot(
   // before the readyState check can pass on the OLD document. Callers that
   // already awaited `waitForLoad` (e.g. `navigate`) or ran non-navigating
   // actions (`hover`/`focus`) pass `skipWait = true` to avoid a redundant RPC.
-  if (!skipWait && result.ok !== false) {
-    const wait = await engine.waitForLoad({ timeoutMs: 3000, initialDelayMs })
-    if (!wait.ok) return { ...result, ...unsettled(wait.timedOut) }
+  const sent = result.ok !== false || Number(result.completed) > 0
+  if (sent) route.page.needsSnapshot = true
+  try {
+    assertCurrent(route.page)
+    if (!skipWait && result.ok !== false) {
+      const wait = await route.engine.waitForLoad({ timeoutMs: 3000, initialDelayMs })
+      if (!wait.ok) return { ...result, ...unsettled(wait.timedOut) }
+    }
+    const snapshot = framedSnapshot(await readSnapshot(route))
+    return { ...result, snapshot }
+  } catch (error) {
+    if (!sent) return { ...result, observationError: toolFailure(error) }
+    return { ...result, ...unsettled(false, error) }
   }
-  const snapshot = framedSnapshot(await engine.snapshot())
-  return { ...result, snapshot }
 }
 
 function isDialogPending(result: unknown): result is BrowserDialogState & { dialogPending: true } {
@@ -300,24 +346,17 @@ function pendingDialogResponse(result: BrowserDialogState) {
   return { result, dialogPending: true, dialog: result.dialog }
 }
 
-function withActionSnapshot(engine: Engine, result: BrowserActionResult, skipWait = false) {
+function withActionSnapshot(route: ActiveRoute, result: BrowserActionResult, skipWait = false) {
   if (result.dialogPending) return pendingDialogResponse(result)
-  // A refusal with a stable code (e.g. `browser_human_input_required` for a
-  // secret field) is surfaced at the top level so the model reads it as one.
-  if (!result.ok && result.code) {
-    return withSnapshot(
-      engine,
-      {
+  const receipt = result.ok
+    ? { result }
+    : {
         ok: false,
-        code: result.code,
-        error: result.error ?? result.code,
+        ...(result.code ? { code: result.code } : {}),
+        error: result.error ?? result.code ?? "Browser action failed",
         result,
-      },
-      undefined,
-      skipWait
-    )
-  }
-  return withSnapshot(engine, { result }, undefined, skipWait)
+      }
+  return withSnapshot(route, receipt, undefined, skipWait)
 }
 
 function args(value: unknown): Record<string, unknown> {
@@ -403,7 +442,20 @@ const definition = definePlugin({
           definition: { ...BROWSER_TOOL_DEFINITIONS[name] },
           execute: async (input, callCtx) => {
             try {
-              return await execute(args(input), callCtx)
+              const values = args(input)
+              const key = pageKey(callCtx)
+              const page = activePages.get(key)
+              if (
+                page?.needsSnapshot &&
+                ("ref" in values ||
+                  "sourceRef" in values ||
+                  "targetRef" in values ||
+                  "fields" in values ||
+                  name === "browser_act_at")
+              ) {
+                throw staleSelection()
+              }
+              return await execute(values, { ...callCtx, sessionId: key })
             } catch (err) {
               return toolFailure(err)
             }
@@ -411,41 +463,48 @@ const definition = definePlugin({
         })
       )
 
-    const navigate = async (url: string, callCtx: ToolCallContext) => {
-      // Route on the TARGET URL: the page being left may be on another engine.
-      const { engine, backend } = engineFor(callCtx, url)
-      // fromUrl distinguishes a redirect from an old document still loading.
-      // A cold remote read also asks for permission to start. A refusal ends
-      // this call before a second RPC could request the same session again.
+    const navigate = async (
+      key: string,
+      route: Route,
+      choice: BackendChoice,
+      url: string,
+      assertLatest: () => void
+    ) => {
+      const { engine, backend } = route
       const pre =
         backend === "remote-chromium"
           ? await engine.getPage()
           : await engine.getPage().catch(() => null)
+      assertLatest()
       const navigation = await engine.navigate(url)
-      rememberUrl(callCtx, url)
-      lastSnapshots.delete(callSessionId(callCtx) ?? "")
-      if (isDialogPending(navigation)) return pendingDialogResponse(navigation)
-      const wait = await engine.waitForLoad({ targetUrl: url, fromUrl: pre?.url, timeoutMs: 8000 })
-      if (!wait.ok) return { ...unsettled(wait.timedOut), requestedUrl: url, backend }
-      // Snapshot the engine that actually navigated. Its response contains the
-      // landed URL, including redirects, without an extra page read or wait.
-      const snapshot = await engine.snapshot()
-      const actualUrl = snapshot.url || url
-      rememberUrl(callCtx, actualUrl)
-      const { untrusted } = engineFor(callCtx, actualUrl)
-      const base = {
-        navigated: url,
-        snapshot: framedSnapshot(snapshot),
-        untrusted,
-        ...(backend ? { backend } : {}),
+      const receipt = { requestedUrl: url, backend }
+      try {
+        assertLatest()
+        const active = bindPage(key, route, choice, url, true)
+        if (isDialogPending(navigation)) return pendingDialogResponse(navigation)
+        const wait = await engine.waitForLoad({
+          targetUrl: url,
+          fromUrl: pre?.url,
+          timeoutMs: 8000,
+        })
+        if (!wait.ok) return { ...receipt, ...unsettled(wait.timedOut) }
+        const snapshot = await readSnapshot(active)
+        const { untrusted } = routeFor(key, active.page.url, active.page.backend)
+        const base = {
+          navigated: url,
+          snapshot: framedSnapshot(snapshot),
+          untrusted,
+          ...(backend ? { backend } : {}),
+        }
+        return untrusted && (backend ?? "embedded") === "embedded"
+          ? {
+              ...base,
+              hint: 'Public URL in the embedded preview: best-effort only (no cross-origin iframes, untrusted events, no response bodies). Install local Chromium in Settings → Browser and call browser_open with backend "local-chromium" for reliable automation.',
+            }
+          : base
+      } catch (error) {
+        return { ...receipt, ...unsettled(false, error) }
       }
-      // The embedded preview is best-effort off-localhost; say how to do better.
-      return untrusted && (backend ?? "embedded") === "embedded"
-        ? {
-            ...base,
-            hint: 'Public URL in the embedded preview: best-effort only (no cross-origin iframes, untrusted events, no response bodies). Install local Chromium in Settings → Browser and call browser_open with backend "local-chromium" for reliable automation.',
-          }
-        : base
     }
 
     reg("browser_open", async (input, callCtx) => {
@@ -453,49 +512,46 @@ const definition = definePlugin({
       if (!(BROWSER_OPEN_BACKENDS as readonly string[]).includes(choice)) {
         return { ok: false, error: `Unknown backend: ${String(input.backend)}` }
       }
-      const sessionId = callSessionId(callCtx)
-      const previous = sessionId ? backendChoices.get(sessionId) : undefined
-      if (sessionId) {
-        if (choice === "auto") backendChoices.delete(sessionId)
-        else backendChoices.set(sessionId, choice)
-      }
+      const key = pageKey(callCtx)
+      const assertLatest = startSelection(key)
       const url = optionalString(input.url)
-      try {
-        if (choice === "local-chromium" || choice === "user-chrome") {
-          await browserApi().ensureLocalEngine(choice, {
-            ...(optionalString(input.browser) ? { browser: optionalString(input.browser) } : {}),
-            ...(sessionId ? { chatSessionId: sessionId } : {}),
-          })
-        }
-        // Resolve now so an unservable choice fails here, not on the next call.
-        const route = engineFor(callCtx, url)
-        // A remote pane joins the same session. Supplying its initial URL
-        // here would cause two independent navigations on first mount.
-        const remote = route.backend === "remote-chromium"
-        const pane = remote ? "remote" : paneBackend(choice)
-        const paneShown =
-          route.backend !== "extension" &&
-          (await browserApi().openPane(remote ? "" : (url ?? ""), {
-            ...(pane ? { backend: pane } : {}),
-            ...(sessionId ? { chatSessionId: sessionId } : {}),
-          }))
-        if (url) return { ...(await navigate(url, callCtx)), backend: route.backend, paneShown }
-        const page =
-          route.backend === "remote-chromium"
-            ? await route.engine.getPage()
-            : await route.engine.getPage().catch(() => null)
-        return { ok: true, backend: route.backend ?? "embedded", paneShown, page }
-      } catch (err) {
-        // Put the previous choice back: the chat keeps a backend that works.
-        if (sessionId) {
-          if (previous) backendChoices.set(sessionId, previous)
-          else backendChoices.delete(sessionId)
-        }
-        throw err
+      if (choice === "local-chromium" || choice === "user-chrome") {
+        await browserApi().ensureLocalEngine(choice, {
+          ...(optionalString(input.browser) ? { browser: optionalString(input.browser) } : {}),
+          ...(key ? { chatSessionId: key } : {}),
+        })
+        assertLatest()
       }
+      const route = routeFor(key, url ?? lastUrlFor(callCtx) ?? "", choice)
+      const remote = route.backend === "remote-chromium"
+      const pane = remote ? "remote" : paneBackend(choice)
+      const paneShown =
+        route.backend !== "extension" &&
+        (await browserApi().openPane(remote ? "" : (url ?? ""), {
+          ...(pane ? { backend: pane } : {}),
+          ...(key ? { chatSessionId: key } : {}),
+        }))
+      assertLatest()
+      if (url)
+        return {
+          ...(await navigate(key, route, choice, url, assertLatest)),
+          backend: route.backend,
+          paneShown,
+        }
+      const page = remote
+        ? await route.engine.getPage()
+        : await route.engine.getPage().catch(() => null)
+      assertLatest()
+      bindPage(key, route, choice, page?.url ?? "", activePages.has(key))
+      return { ok: true, backend: route.backend ?? "embedded", paneShown, page }
     })
 
-    reg("browser_navigate", async (input, callCtx) => navigate(String(input.url ?? ""), callCtx))
+    reg("browser_navigate", async (input, callCtx) => {
+      const key = pageKey(callCtx)
+      const choice = activePages.get(key)?.choice ?? "auto"
+      const url = String(input.url ?? "")
+      return navigate(key, routeFor(key, url, choice), choice, url, startSelection(key))
+    })
 
     reg("browser_snapshot", async (input, callCtx) => {
       const viewportOnly = input.viewportOnly === true
@@ -505,7 +561,7 @@ const definition = definePlugin({
         includeText: !!input.includeText,
         ...(viewportOnly ? { viewportOnly: true } : {}),
       }
-      const snapshot = await engineFor(callCtx).engine.snapshot(snapOpts)
+      const snapshot = await readSnapshot(engineFor(callCtx), snapOpts)
       const sessionKey = callSessionId(callCtx) ?? ""
       const previous = lastSnapshots.get(sessionKey)
       lastSnapshots.delete(sessionKey)
@@ -579,15 +635,15 @@ const definition = definePlugin({
         ) {
           return { ...unsupported, code: "approval_denied" }
         }
+        assertCurrent(route.page)
+        const assertLatest = startSelection(sessionId)
         const paneShown = await browserApi().openPane(pageUrl, {
           backend: "embedded",
           chatSessionId: sessionId,
         })
         if (!paneShown) return { ...unsupported, paneShown }
-        const embedded = browserApi().routeEngine(pageUrl, {
-          ...routingContext(pageUrl, callCtx),
-          backendPreference: "embedded",
-        })
+        assertLatest()
+        const embedded = routeFor(sessionId, pageUrl, "embedded")
         const ready = await embedded.engine.waitForLoad({ targetUrl: pageUrl, timeoutMs: 8000 })
         if (!ready.ok)
           return {
@@ -596,8 +652,8 @@ const definition = definePlugin({
             code: "browser_page_unsettled",
             timedOut: ready.timedOut,
           }
-        backendChoices.set(sessionId, "embedded")
-        lastSnapshots.delete(sessionId)
+        assertLatest()
+        bindPage(sessionId, embedded, "embedded", pageUrl, true)
         ui?.showToast(t("annotate.switchedToLightweight"), "info")
         return {
           ok: false,
@@ -651,22 +707,24 @@ const definition = definePlugin({
     })
 
     reg("browser_press_key", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       const result = await engine.pressKey(
         String(input.key ?? ""),
         typeof input.ref === "string" ? input.ref : undefined
       )
-      return withActionSnapshot(engine, result)
+      return withActionSnapshot(route, result)
     })
 
     reg("browser_scroll", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       const result = await engine.scroll({
         reference: typeof input.ref === "string" ? input.ref : undefined,
         direction: input.direction as "up" | "down" | "left" | "right" | "top" | "bottom",
         amount: typeof input.amount === "number" ? input.amount : undefined,
       })
-      return withActionSnapshot(engine, result)
+      return withActionSnapshot(route, result)
     })
 
     reg("browser_evaluate", async (input, callCtx) => {
@@ -719,9 +777,10 @@ const definition = definePlugin({
         if ("text" in input) callArgs.text = input.text
         if ("value" in input) callArgs.value = input.value
         if ("modifiers" in input) callArgs.modifiers = input.modifiers
-        const { engine } = engineFor(callCtx)
+        const route = engineFor(callCtx)
+        const { engine } = route
         const result = await engine.act(String(input.ref ?? ""), action, callArgs)
-        return withActionSnapshot(engine, result, NON_NAVIGATING_ACTIONS.has(action))
+        return withActionSnapshot(route, result, NON_NAVIGATING_ACTIONS.has(action))
       })
 
     actTool("browser_click", "click")
@@ -743,7 +802,8 @@ const definition = definePlugin({
       if (!["click", "double_click", "hover"].includes(action)) {
         return { ok: false, error: `Unsupported coordinate action: ${String(input.action)}` }
       }
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       if (typeof engine.actAt !== "function") {
         return {
           ok: false,
@@ -764,14 +824,15 @@ const definition = definePlugin({
         action,
         Object.keys(callArgs).length > 0 ? callArgs : undefined
       )
-      return withActionSnapshot(engine, result, action === "hover")
+      return withActionSnapshot(route, result, action === "hover")
     })
 
     reg("browser_fill_form", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       if (!Array.isArray(input.fields)) {
         const result = await engine.act(String(input.ref ?? ""), "fill", { text: input.text })
-        return withActionSnapshot(engine, result)
+        return withActionSnapshot(route, result)
       }
       const fields = input.fields as Array<Record<string, unknown>>
       for (let index = 0; index < fields.length; index += 1) {
@@ -789,6 +850,7 @@ const definition = definePlugin({
       for (let index = 0; index < fields.length; index += 1) {
         const field = fields[index]
         try {
+          assertCurrent(route.page)
           const action = String(field.action)
           const result = await engine.act(
             String(field.ref),
@@ -811,7 +873,7 @@ const definition = definePlugin({
           }
         } catch (error) {
           const code = (error as { code?: unknown } | null)?.code
-          return withSnapshot(engine, {
+          return withSnapshot(route, {
             ok: false,
             completed: index,
             failedIndex: index,
@@ -820,7 +882,7 @@ const definition = definePlugin({
           })
         }
       }
-      return withSnapshot(engine, { ok: true, completed: fields.length })
+      return withSnapshot(route, { ok: true, completed: fields.length })
     })
 
     const navTool = (
@@ -829,10 +891,11 @@ const definition = definePlugin({
       settleMs = 0
     ) =>
       reg(name, async (_input, callCtx) => {
-        const { engine } = engineFor(callCtx)
+        const route = engineFor(callCtx)
+        const { engine } = route
         const result = await run(engine)
         if (isDialogPending(result)) return pendingDialogResponse(result)
-        return withSnapshot(engine, { ok: true }, settleMs || undefined)
+        return withSnapshot(route, { ok: true }, settleMs || undefined)
       })
 
     navTool("browser_back", (e) => e.back(), 250)
@@ -841,7 +904,8 @@ const definition = definePlugin({
     navTool("browser_stop", (e) => e.stop())
 
     reg("browser_wait_for", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       const timeoutMs = clampWaitTimeout(input.timeoutMs)
       const mode = input.mode as "appear" | "disappear" | undefined
       let result
@@ -852,7 +916,7 @@ const definition = definePlugin({
       } else {
         result = await engine.waitForText(String(input.text ?? ""), { mode, timeoutMs })
       }
-      return withSnapshot(engine, { result })
+      return { result, snapshot: framedSnapshot(await readSnapshot(route)) }
     })
 
     reg("browser_screenshot", async (input, callCtx) => {
@@ -925,33 +989,73 @@ const definition = definePlugin({
     reg("browser_get_page", async (_input, callCtx) =>
       framedPage(await engineFor(callCtx).engine.getPage())
     )
-    reg("browser_pages", async (_input, callCtx) => ({
-      pages: await engineFor(callCtx).engine.listPages(),
-    }))
+    reg("browser_pages", async (_input, callCtx) => {
+      const route = engineFor(callCtx)
+      const { page } = route
+      const pages = await route.engine.listPages()
+      assertCurrent(page)
+      const active = pages.find((item) => item.active)
+      if (page.pageId !== undefined && active?.id !== page.pageId) {
+        bindPage(page.key, route, page.choice, active?.url ?? "", true, active?.id)
+      } else if (active) {
+        page.pageId = active.id
+        page.url = active.url
+      }
+      return { pages }
+    })
+
+    const pageChanged = async (
+      key: string,
+      route: Route,
+      choice: BackendChoice,
+      assertLatest: () => void,
+      changed?: Awaited<ReturnType<Engine["createPage"]>>
+    ) => {
+      if (isDialogPending(changed)) return pendingDialogResponse(changed)
+      if (changed && "ok" in changed && !changed.ok) return changed
+      const receipt = changed ? { page: changed } : {}
+      try {
+        assertLatest()
+        const target = changed && "id" in changed ? changed : undefined
+        const { page } = bindPage(key, route, choice, target?.url ?? "", true, target?.id)
+        const pages = await route.engine.listPages()
+        assertCurrent(page)
+        const active = pages.find((item) => item.active)
+        if (active) {
+          page.pageId = active.id
+          page.url = active.url
+        }
+        return { ok: true, ...receipt, pages }
+      } catch (error) {
+        return { ...receipt, ...unsettled(false, error) }
+      }
+    }
 
     reg("browser_new_page", async (input, callCtx) => {
-      const url = typeof input.url === "string" ? input.url : undefined
-      // A new page with a URL routes on that URL; without one, on the current page.
-      const { engine } = engineFor(callCtx, url)
-      const page = await engine.createPage(url)
-      if (isDialogPending(page)) return pendingDialogResponse(page)
-      if (url) rememberUrl(callCtx, url)
-      return { ok: true, page, pages: await engine.listPages() }
+      const url = optionalString(input.url)
+      const key = pageKey(callCtx)
+      const choice = activePages.get(key)?.choice ?? "auto"
+      const route = url ? routeFor(key, url, choice) : engineFor(callCtx)
+      const assertLatest = startSelection(key)
+      const page = await route.engine.createPage(url)
+      return pageChanged(key, route, choice, assertLatest, page)
     })
 
     reg("browser_drag", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       const result = await engine.drag(String(input.sourceRef ?? ""), String(input.targetRef ?? ""))
-      return withActionSnapshot(engine, result)
+      return withActionSnapshot(route, result)
     })
 
     reg("browser_handle_dialog", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       const result = await engine.handleDialog({
         accept: input.accept === true,
         ...(input.promptText === undefined ? {} : { promptText: String(input.promptText) }),
       })
-      return withSnapshot(engine, { result })
+      return withSnapshot(route, { result })
     })
 
     reg("browser_set_zoom", async (input, callCtx) => {
@@ -972,15 +1076,19 @@ const definition = definePlugin({
     })
 
     reg("browser_switch_page", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
-      await engine.activatePage(String(input.pageId ?? ""))
-      return { ok: true, pages: await engine.listPages() }
+      const route = engineFor(callCtx)
+      const { key, choice } = route.page
+      const assertLatest = startSelection(key)
+      await route.engine.activatePage(String(input.pageId ?? ""))
+      return pageChanged(key, route, choice, assertLatest)
     })
 
     reg("browser_close_page", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
-      await engine.closePage(String(input.pageId ?? ""))
-      return { ok: true, pages: await engine.listPages() }
+      const route = engineFor(callCtx)
+      const { key, choice } = route.page
+      const assertLatest = startSelection(key)
+      await route.engine.closePage(String(input.pageId ?? ""))
+      return pageChanged(key, route, choice, assertLatest)
     })
 
     reg("browser_set_files", async (input, callCtx) => {
@@ -1051,9 +1159,10 @@ const definition = definePlugin({
     })
 
     reg("browser_emulate", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       const result = await engine.emulate(input as Parameters<Engine["emulate"]>[0])
-      return withSnapshot(engine, { result })
+      return withSnapshot(route, { result })
     })
 
     reg("browser_cookies", async (input, callCtx) => {
@@ -1237,7 +1346,8 @@ const definition = definePlugin({
     })
 
     reg("browser_extensions", async (input, callCtx) => {
-      const { engine } = engineFor(callCtx)
+      const route = engineFor(callCtx)
+      const { engine } = route
       if (input.action === "list") {
         const extensions = await engine.listExtensions()
         return {
@@ -1254,26 +1364,32 @@ const definition = definePlugin({
       if (input.action === "open_popup" || input.action === "open_options") {
         const extensionId = optionalString(input.extensionId)
         if (!extensionId) return { ok: false, error: "extensionId is required" }
+        const { key, choice } = route.page
+        const assertLatest = startSelection(key)
         const page = await engine.openExtension(
           extensionId,
           input.action === "open_popup" ? "popup" : "options"
         )
-        if (isDialogPending(page)) return pendingDialogResponse(page)
-        return { ok: true, page, pages: await engine.listPages() }
+        return pageChanged(key, route, choice, assertLatest, page)
       }
       return { ok: false, error: `Unknown extensions action: ${String(input.action)}` }
     })
 
     reg("browser_tabs_finalize", async (_input, callCtx) => {
-      const result: { closed: number; stillOpen?: string[] } =
-        await engineFor(callCtx).engine.finalizeTabs()
+      const route = engineFor(callCtx)
+      const result: { closed: number; stillOpen?: string[] } = await route.engine.finalizeTabs()
+      if (result.closed > 0) {
+        assertCurrent(route.page)
+        route.page.needsSnapshot = true
+        lastSnapshots.delete(route.page.key)
+      }
       return { ok: !result.stillOpen?.length, ...result }
     })
     return {
       onSessionDelete: (id: string) => {
         lastSnapshots.delete(id)
-        lastUrls.delete(id)
-        backendChoices.delete(id)
+        activePages.delete(id)
+        selections.delete(id)
       },
     }
   },
@@ -1284,8 +1400,8 @@ const definition = definePlugin({
     browser = undefined
     ui = undefined
     i18n = undefined
-    backendChoices.clear()
-    lastUrls.clear()
+    activePages.clear()
+    selections.clear()
     lastSnapshots.clear()
   },
 })

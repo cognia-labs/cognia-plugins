@@ -261,6 +261,10 @@ async function collectRegistrations(): Promise<Record<string, ToolRegistration>>
   return registrations
 }
 
+afterEach(async () => {
+  await definition.deactivate!({} as never)
+})
+
 beforeEach(() => {
   Object.values(engine).forEach((m) => m.mockClear())
   Object.values(browserApi).forEach((m) => {
@@ -360,6 +364,7 @@ describe("browser-tools plugin", () => {
     await tools.browser_pages({})
     await tools.browser_switch_page({ pageId: "page-2" })
     await tools.browser_close_page({ pageId: "page-1" })
+    await tools.browser_snapshot({})
     await tools.browser_set_files({ ref: "opaque", paths: ["fixtures/avatar.png"] })
     await tools.browser_downloads({})
     expect(engine.listPages).toHaveBeenCalled()
@@ -840,6 +845,7 @@ describe("browser-tools plugin", () => {
     await tools.browser_double_click({ ref: "e1" })
     await tools.browser_focus({ ref: "e2" })
     await tools.browser_new_page({ url: "https://example.com" })
+    await tools.browser_snapshot({})
     await tools.browser_drag({ sourceRef: "e1", targetRef: "e2" })
     await tools.browser_handle_dialog({ accept: true, promptText: "ok" })
     await tools.browser_set_zoom({ zoom: 1.25 })
@@ -1055,8 +1061,11 @@ describe("browser-tools ADR-0201 surface", () => {
     await tools.browser_snapshot({}, { sessionId: "chat-b" })
     expect(routeEngineMock().mock.calls.at(-1)?.[1]).not.toHaveProperty("backendPreference")
     await tools.browser_open({ backend: "auto" }, { sessionId: "chat-a" })
-    await tools.browser_snapshot({}, { sessionId: "chat-a" })
     expect(routeEngineMock().mock.calls.at(-1)?.[1]).not.toHaveProperty("backendPreference")
+    await tools.browser_snapshot({}, { sessionId: "chat-a" })
+    expect(routeEngineMock().mock.calls.at(-1)?.[1]).toMatchObject({
+      backendPreference: "embedded",
+    })
   })
 
   it("browser_open attaches the user's Chrome by browser, maps remote to the pane vocabulary, and navigates", async () => {
@@ -1856,6 +1865,190 @@ it("keeps a cold remote approval refusal from being retried by navigation", asyn
   expect(result).toMatchObject({ ok: false, code: "approval_denied" })
   expect(engine.getPage).toHaveBeenCalledTimes(1)
   expect(engine.navigate).not.toHaveBeenCalled()
+})
+
+describe("page-bound routing and action receipts", () => {
+  it.each([
+    ["embedded", "remote-chromium"],
+    ["remote-chromium", "embedded"],
+  ])(
+    "binds the landed snapshot to %s even when a new navigation would select %s",
+    async (selected, next) => {
+      const tools = await collectTools()
+      const chat = { sessionId: "redirect-" + selected }
+      const route = routeEngineMock()
+      const original = route.getMockImplementation()!
+      const wrongAct = jest.fn(async () => ({ ok: true, generation: 3, error: null }))
+      const target = "https://a.test/"
+      const redirect = "https://b.test/"
+      route.mockImplementation((url, options) => {
+        const backend = options.backendPreference ?? (url === target ? selected : next)
+        return {
+          ...original(url, options),
+          backend,
+          engine: { ...engine, act: backend === selected ? engine.act : wrongAct },
+        }
+      })
+      try {
+        engine.navigate.mockImplementationOnce(async () => setLiveUrl(redirect))
+        expect(await tools.browser_open({ backend: "auto", url: target }, chat)).toMatchObject({
+          backend: selected,
+          snapshot: { url: redirect },
+          untrusted: true,
+        })
+        await tools.browser_click({ ref: "e1" }, chat)
+        expect(wrongAct).not.toHaveBeenCalled()
+        expect(engine.act).toHaveBeenCalledTimes(1)
+        expect(await tools.browser_navigate({ url: redirect }, chat)).toMatchObject({
+          backend: next,
+        })
+        await tools.browser_click({ ref: "e2" }, chat)
+        expect(wrongAct).toHaveBeenCalledTimes(1)
+      } finally {
+        route.mockImplementation(original)
+      }
+    }
+  )
+  it("invalidates refs and the diff baseline across explicit engine and tab changes", async () => {
+    const tools = await collectTools()
+    const ctx = { sessionId: "snapshot-switch" }
+    await tools.browser_snapshot({ format: "yaml" }, ctx)
+    for (const [name, input] of [
+      ["browser_open", { backend: "remote-chromium" }],
+      ["browser_switch_page", { pageId: "two" }],
+      ["browser_new_page", { url: "https://b.test/" }],
+      ["browser_close_page", { pageId: "two" }],
+    ] as const) {
+      await tools[name](input, ctx)
+      engine.act.mockClear()
+      const stale = await tools.browser_click({ ref: "old" }, ctx)
+      expect(stale).toMatchObject({ ok: false, error: expect.stringMatching(/browser_snapshot/) })
+      expect(engine.act).not.toHaveBeenCalled()
+      expect(await tools.browser_snapshot({ format: "yaml", diff: true }, ctx)).not.toHaveProperty(
+        "diff"
+      )
+      await tools.browser_click({ ref: "fresh" }, ctx)
+      expect(engine.act).toHaveBeenCalledWith("fresh", "click", {})
+    }
+  })
+  it.each(["reject", "resolve"])(
+    "does not let an older engine install %s override a newer selection",
+    async (result) => {
+      const tools = await collectTools()
+      const ctx = { sessionId: "parallel-" + result }
+      await tools.browser_open({ backend: "embedded" }, ctx)
+      let finish!: () => void
+      browserApi.ensureLocalEngine.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () =>
+              result === "reject" ? reject(new Error("install failed")) : resolve(engine)
+          })
+      )
+      const older = tools.browser_open(
+        { backend: "local-chromium", url: "https://older.test/" },
+        ctx
+      )
+      await tools.browser_get_page({}, ctx)
+      expect(routeEngineMock().mock.calls.at(-1)?.[1]).toMatchObject({
+        backendPreference: "embedded",
+      })
+      expect(await tools.browser_open({ backend: "remote-chromium" }, ctx)).toMatchObject({
+        ok: true,
+      })
+      finish()
+      expect(await older).toMatchObject({ ok: false })
+      await tools.browser_get_page({}, ctx)
+      expect(routeEngineMock().mock.calls.at(-1)?.[1]).toMatchObject({
+        backendPreference: "remote-chromium",
+      })
+      expect(engine.navigate).not.toHaveBeenCalled()
+    }
+  )
+  it("discards a late snapshot after a page switch", async () => {
+    const tools = await collectTools()
+    const ctx = { sessionId: "late-snapshot" }
+    await tools.browser_open({ backend: "embedded" }, ctx)
+    let finish!: () => void
+    engine.snapshot.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ url: "http://old/", nodes: [], generation: 1, title: "old" })
+        })
+    )
+    const older = tools.browser_snapshot({ format: "yaml" }, ctx)
+    await tools.browser_open({ backend: "remote-chromium" }, ctx)
+    finish()
+    expect(await older).toMatchObject({ ok: false })
+    expect(await tools.browser_click({ ref: "stale" }, ctx)).toMatchObject({ ok: false })
+    expect(engine.act).not.toHaveBeenCalled()
+  })
+  it.each(["browser_click", "browser_navigate", "browser_back"])(
+    "retains %s receipts if observation throws",
+    async (name) => {
+      const tools = await collectTools()
+      for (const method of ["waitForLoad", "snapshot"]) {
+        const ctx = { sessionId: "observation-" + method + name }
+        engine[method].mockRejectedValueOnce(new Error("observation unavailable"))
+        const outcome = await tools[name]({ ref: "e1", url: "https://target.test/" }, ctx)
+        expect(outcome).toMatchObject({
+          ok: false,
+          actionSent: true,
+          retryable: false,
+          settled: false,
+          error: expect.stringMatching(/inspect.*page/i),
+          ...(name === "browser_click" ? { result: { ok: true, generation: 3 } } : {}),
+          ...(name === "browser_navigate" ? { requestedUrl: "https://target.test/" } : {}),
+        })
+        expect(JSON.stringify(outcome)).toMatch(/observation unavailable/)
+      }
+    }
+  )
+  it("keeps pre-dispatch failure separate from observation failures", async () => {
+    const tools = await collectTools()
+    engine.act.mockRejectedValueOnce(new Error("refused"))
+    expect(await tools.browser_click({ ref: "e1" }, { sessionId: "pre-dispatch" })).toEqual({
+      ok: false,
+      error: "refused",
+    })
+    expect(engine.snapshot).not.toHaveBeenCalled()
+  })
+  it("preserves a refusal when taking a diagnostic snapshot also fails", async () => {
+    const tools = await collectTools()
+    engine.act.mockResolvedValueOnce({
+      ok: false,
+      code: "browser_human_input_required",
+      error: "manual input",
+      generation: 1,
+    })
+    engine.snapshot.mockRejectedValueOnce(new Error("snapshot failed"))
+    const result = await tools.browser_click({ ref: "e1" }, { sessionId: "refusal" })
+    expect(result).toMatchObject({
+      ok: false,
+      code: "browser_human_input_required",
+      error: "manual input",
+    })
+    expect(result).not.toHaveProperty("actionSent")
+  })
+})
+
+it("invalidates old refs after an observed active tab change at the same URL", async () => {
+  const tools = await collectTools()
+  const ctx = { sessionId: "external-switch" }
+  await tools.browser_pages({}, ctx)
+  await tools.browser_snapshot({ format: "yaml" }, ctx)
+  const [page] = await engine.listPages()
+  engine.listPages.mockResolvedValueOnce([{ ...page, id: "another" }])
+  await tools.browser_pages({}, ctx)
+  engine.act.mockClear()
+  expect(await tools.browser_click({ ref: "from-prior-tab" }, ctx)).toMatchObject({
+    ok: false,
+    error: expect.stringMatching(/browser_snapshot/),
+  })
+  expect(engine.act).not.toHaveBeenCalled()
+  expect(await tools.browser_snapshot({ format: "yaml", diff: true }, ctx)).not.toHaveProperty(
+    "diff"
+  )
 })
 
 describe("results say what happened", () => {

@@ -71,12 +71,13 @@ function makeCtx(
   return { ctx, tools, registrations, registerProvider }
 }
 
-function streamMock(result: Record<string, unknown>) {
+function streamMock(result: Record<string, unknown>, events: unknown[] = []) {
   return jest.fn((_prompt: string, _options?: Record<string, unknown>) => ({
     agentId: "run-1",
     result: Promise.resolve(result),
     cancel: jest.fn(),
     async *[Symbol.asyncIterator]() {
+      yield* events
       yield { type: "text-delta", delta: "summary" }
       yield { type: "result", result }
     },
@@ -140,6 +141,74 @@ describe("manifest and registration", () => {
 })
 
 describe("web_download", () => {
+  it("uses unique derived desktop names for two same-basename URLs and returns actual Host paths", async () => {
+    networkDownloadMock.mockImplementation(async (_url, path) => ({
+      path,
+      size: 9,
+      confirmation: "written",
+    }))
+    const { ctx, tools } = makeCtx({}, { tauri: true })
+    await webTools.activate(ctx)
+    const [first, second] = await Promise.all(
+      ["a", "b"].map((host) =>
+        tools.web_download({ url: `https://${host}.test/report.csv`, directory: "reports" })
+      )
+    )
+    const [a, b] = networkDownloadMock.mock.calls.map((args) => args[1])
+    expect(a).toMatch(/^reports\/report-.+\.csv$/)
+    expect(a).not.toBe(b)
+    expect(first).toMatchObject({ ok: true, path: a, confirmation: "written" })
+    expect(second).toMatchObject({ ok: true, path: b, confirmation: "written" })
+    networkDownloadMock.mockResolvedValueOnce({
+      path: "report (2).csv",
+      size: 9,
+      confirmation: "written",
+    })
+    await expect(
+      tools.web_download({ url: "https://a.test/", filename: "report.csv" })
+    ).resolves.toMatchObject({ path: "report (2).csv", confirmation: "written" })
+    expect(networkDownloadMock).toHaveBeenLastCalledWith("https://a.test/", "report.csv")
+  })
+
+  it("hands the browser only the suggested filename, and preserves handoff when cancellation follows", async () => {
+    const controller = new AbortController()
+    networkDownloadMock.mockImplementationOnce(async (_url, path) => {
+      controller.abort()
+      return { path, size: 7, confirmation: "handed-off" }
+    })
+    const { ctx, tools } = makeCtx()
+    await webTools.activate(ctx)
+    await expect(
+      tools.web_download(
+        { url: "https://x.test/file.csv", directory: "reports" },
+        { signal: controller.signal }
+      )
+    ).resolves.toMatchObject({ ok: true, path: "file.csv", confirmation: "handed-off" })
+    expect(networkDownloadMock).toHaveBeenCalledWith("https://x.test/file.csv", "file.csv", {
+      signal: controller.signal,
+    })
+  })
+
+  it("stops before transport and distinguishes a cancelled save from a failed save", async () => {
+    const { ctx, tools } = makeCtx()
+    await webTools.activate(ctx)
+    const args = { url: "https://x.test/report.csv" }
+    const controller = new AbortController()
+    controller.abort()
+    await expect(tools.web_download(args, { signal: controller.signal })).resolves.toMatchObject({
+      ok: false,
+      cancelled: true,
+    })
+    expect(networkDownloadMock).not.toHaveBeenCalled()
+    networkDownloadMock.mockRejectedValueOnce(new DOMException("cancel", "AbortError"))
+    await expect(tools.web_download(args)).resolves.toMatchObject({ ok: false, cancelled: true })
+    networkDownloadMock.mockRejectedValueOnce(new Error("filesystem unavailable"))
+    await expect(tools.web_download(args)).resolves.toEqual({
+      ok: false,
+      error: "filesystem unavailable",
+    })
+  })
+
   it("validates downloads and surfaces download failures", async () => {
     const { ctx, tools } = makeCtx()
     await webTools.activate(ctx)
@@ -162,6 +231,7 @@ describe("web_download", () => {
       path: "report.pdf",
       bytes: 8,
       savedTo: "browser-download",
+      confirmation: "handed-off",
     })
     expect(networkDownloadMock).toHaveBeenCalledWith("https://x.test/report.pdf", "report.pdf")
   })
@@ -177,7 +247,7 @@ describe("web_download", () => {
 
     await expect(
       tools.web_download(
-        { url: "https://x.test/report.pdf" },
+        { url: "https://x.test/report.pdf", filename: "report.pdf" },
         { config: { downloadDirectory: "docs" } }
       )
     ).resolves.toMatchObject({
@@ -191,10 +261,10 @@ describe("web_download", () => {
 
   it("lets an explicit directory argument win over the setting", async () => {
     networkDownloadMock.mockResolvedValue({ path: "arg/f", size: 1 })
-    const { ctx, tools } = makeCtx()
+    const { ctx, tools } = makeCtx({}, { tauri: true })
     await webTools.activate(ctx)
     await tools.web_download(
-      { url: "https://x.test/f", directory: "arg" },
+      { url: "https://x.test/f", filename: "f", directory: "arg" },
       { config: { downloadDirectory: "docs" } }
     )
     expect(networkDownloadMock).toHaveBeenCalledWith("https://x.test/f", "arg/f")
@@ -488,6 +558,125 @@ describe("web_research", () => {
     expect(result).not.toHaveProperty("omitted")
   })
 
+  it("stops seed fanout at an upstream global rate limit and never requests a summary", async () => {
+    invokeToolMock.mockResolvedValue({ ok: false, code: "rate-limited", error: "slow down" })
+    const runStreamed = streamMock({ channel: "text", object: { summary: "imagined" } })
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    const urls = Array.from({ length: 9 }, (_, i) => `https://x.test/${i}`)
+    await expect(tools.web_research({ query: "q", urls })).resolves.toMatchObject({
+      ok: false,
+      error: "slow down",
+    })
+    expect(invokeToolMock.mock.calls.length).toBeLessThanOrEqual(RESEARCH_FETCH_CONCURRENCY)
+    expect(runStreamed).not.toHaveBeenCalled()
+  })
+
+  it("recognizes a successful tool-enabled follow-up even if a seed failed", async () => {
+    invokeToolMock.mockResolvedValue({ ok: false, error: "unavailable" })
+    const runStreamed = streamMock(
+      {
+        channel: "sidecar",
+        toolsAvailable: true,
+        object: { summary: "collected", sources: [{ url: "https://x.test/ok" }] },
+      },
+      [
+        {
+          type: "tool-result",
+          toolName: "web_fetch",
+          input: { url: "https://x.test/ok" },
+          result: { ok: true, text: "page" },
+        },
+      ]
+    )
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    await expect(
+      tools.web_research({ query: "q", urls: ["https://x.test/seed"] })
+    ).resolves.toMatchObject({
+      ok: true,
+      followUpFetched: ["https://x.test/ok"],
+      evidence: "tool-fetched",
+    })
+    expect(runStreamed.mock.calls[0][0]).toContain("https://x.test/seed")
+  })
+
+  it.each([
+    ["web_fetch", JSON.stringify({ ok: true, text: "page" })],
+    [
+      "mcp__cognia-plugin-tools__web_fetch",
+      [{ type: "text", text: JSON.stringify({ ok: true, body: "page" }) }],
+    ],
+    ["WebFetch", [{ type: "text", text: JSON.stringify({ ok: true, text: "page" }) }]],
+  ])("accepts the captured %s result from the sidecar text channel", async (toolName, result) => {
+    invokeToolMock.mockResolvedValue({ ok: false, error: "unavailable" })
+    const runStreamed = streamMock(
+      { channel: "sidecar", toolsAvailable: true, object: { summary: "from page" } },
+      [{ type: "tool-result", toolName, input: { url: "https://x.test/read" }, result }]
+    )
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    await expect(
+      tools.web_research({ query: "q", urls: ["https://x.test/seed"] })
+    ).resolves.toMatchObject({
+      ok: true,
+      evidence: "tool-fetched",
+      followUpFetched: ["https://x.test/read"],
+    })
+  })
+
+  it("does not treat an error serialized by the sidecar as a successful read", async () => {
+    invokeToolMock.mockResolvedValue({ ok: false, error: "unavailable" })
+    const runStreamed = streamMock(
+      { channel: "sidecar", toolsAvailable: true, object: { summary: "from page" } },
+      [
+        {
+          type: "tool-result",
+          toolName: "web_fetch",
+          input: { url: "https://x.test/read" },
+          result: [{ type: "text", text: JSON.stringify({ ok: false, text: "unavailable" }) }],
+        },
+      ]
+    )
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    await expect(
+      tools.web_research({ query: "q", urls: ["https://x.test/seed"] })
+    ).resolves.toMatchObject({ ok: false, evidence: "unverified" })
+  })
+  it("does not count a citation as a page read", async () => {
+    invokeToolMock.mockResolvedValue({ ok: true, text: "  " })
+    const runStreamed = streamMock({
+      channel: "sidecar",
+      toolsAvailable: true,
+      object: { summary: "invented", sources: [{ url: "https://x.test/seed" }] },
+    })
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    await expect(
+      tools.web_research({ query: "q", urls: ["https://x.test/seed"] })
+    ).resolves.toMatchObject({
+      ok: false,
+      evidence: "unverified",
+    })
+  })
+
+  it.each([{ summary: "   " }, { summary: 14 }, {}])(
+    "checks the parsed summary %j, independently of the raw JSON",
+    async (object) => {
+      invokeToolMock.mockResolvedValue({ ok: true, text: "page" })
+      const runStreamed = streamMock({ channel: "text", object, text: JSON.stringify(object) })
+      const { ctx, tools } = makeCtx({ runStreamed })
+      await webTools.activate(ctx)
+      await expect(
+        tools.web_research({ query: "q", urls: ["https://x.test"] })
+      ).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/empty summary/),
+      })
+    }
+  )
+
   it("reports failed page reads separately from fetched sources", async () => {
     invokeToolMock.mockRejectedValue(new Error("blocked"))
     const runStreamed = streamMock({ channel: "text", object: { summary: "no sources" } })
@@ -497,11 +686,63 @@ describe("web_research", () => {
     await expect(
       tools.web_research({ query: "q", urls: ["https://bad.test"] })
     ).resolves.toMatchObject({
-      ok: true,
+      ok: false,
+      evidence: "unverified",
       fetched: [],
       failed: [{ url: "https://bad.test", error: "blocked" }],
     })
     expect(ctx.logger.warn).toHaveBeenCalled()
+  })
+
+  it.each([
+    '{"summary":""}',
+    '{"summary":14}',
+    "{}",
+    '```json\n{"summary":42}\n```',
+    '[{"summary":null}]',
+  ])("does not treat invalid structured output %j as a prose summary", async (text) => {
+    const runStreamed = streamMock({
+      channel: "text",
+      text,
+      parseError: "schema validation failed",
+      finishReason: "stop",
+    })
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    await expect(tools.web_research({ query: "q" })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/summary/),
+    })
+  })
+
+  it.each(['Intro:\n```json\n{"summary":""}\n```', 'Here is the result: {"summary":12}.'])(
+    "rejects a failed structured response surrounded by prose %j",
+    async (text) => {
+      const runStreamed = streamMock({
+        channel: "text",
+        text,
+        parseError: "schema validation failed",
+        finishReason: "stop",
+      })
+      const { ctx, tools } = makeCtx({ runStreamed })
+      await webTools.activate(ctx)
+      await expect(tools.web_research({ query: "q" })).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/summary/),
+      })
+    }
+  )
+
+  it("keeps plain text flanked by citation markers when structured parsing fails", async () => {
+    const text = "[1] A meaningful comparison [2]"
+    const runStreamed = streamMock({ channel: "text", text, parseError: "no summary" })
+    const { ctx, tools } = makeCtx({ runStreamed })
+    await webTools.activate(ctx)
+    await expect(tools.web_research({ query: "q" })).resolves.toMatchObject({
+      ok: true,
+      format: "text",
+      text,
+    })
   })
 
   it("returns the raw text when structured parsing fails", async () => {
@@ -518,6 +759,7 @@ describe("web_research", () => {
       ok: true,
       object: null,
       text: "unstructured answer",
+      format: "text",
       parseError: "no json",
     })
   })

@@ -2,9 +2,9 @@
   "id": "cognia-web-tools",
   "name": "Web Tools",
   "nameKey": "manifest.name",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
-  "description": "Agent tools on top of the promoted web built-ins: web_download saves a URL to disk, web_research distills and summarizes URLs into a cited answer. (web_search / web_fetch themselves are host built-ins.)",
+  "description": "web_download writes a new desktop file or hands a suggested filename to your browser. web_research summarizes available page evidence. web_search and web_fetch are provided by the Host.",
   "descriptionKey": "manifest.description",
   "type": "frontend",
   "capabilities": ["tools", "configuration"],
@@ -53,11 +53,11 @@
     "locales": {
       "en": {
         "manifest.name": "Web Tools",
-        "manifest.description": "Agent tools on top of the promoted web built-ins: web_download saves a URL to disk, web_research distills and summarizes URLs into a cited answer. (web_search / web_fetch themselves are host built-ins.)"
+        "manifest.description": "web_download writes a new desktop file or hands a suggested filename to your browser. web_research summarizes available page evidence. web_search and web_fetch are provided by the Host."
       },
       "zh-CN": {
         "manifest.name": "网页工具",
-        "manifest.description": "基于内置网页能力的 Agent 工具：web_download 把网址保存到磁盘，web_research 提炼并总结多个网址，给出附引用的答案。（web_search / web_fetch 本身是宿主内置工具。）"
+        "manifest.description": "web_download 在桌面端写入新文件，浏览器端将建议文件名交给浏览器。web_research 汇总已获取的网页证据。web_search 和 web_fetch 由宿主提供。"
       }
     }
   }

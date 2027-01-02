@@ -118,6 +118,48 @@ describe("StagehandSetupModal", () => {
     expect(screen.getByText(/10\.9\.2/)).toBeInTheDocument()
   })
 
+  it.each([
+    ["v16.20.2", "10.9.2", "unsupported"],
+    ["v17.9.0", "10.9.2", "unsupported"],
+    ["", "10.9.2", "invalid"],
+    ["node v22.1.2", "10.9.2", "invalid"],
+    ["v18.0.0-rc.1", "10.9.2", "invalid"],
+    ["v22.0.0", "", "invalid"],
+    ["v22.0.0", "version unknown", "invalid"],
+  ] as const)("refuses node=%s and npx=%s on successful exit", async (node, npx, reason) => {
+    publishHost({
+      execute: jest.fn(async (command: string) => ({
+        code: 0,
+        success: true,
+        stdout: command === "node" ? node : npx,
+        stderr: "",
+      })),
+    })
+    renderModal()
+    fireEvent.click(screen.getByRole("button", { name: ZH["modal.env.check"] }))
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: ZH["modal.env.check"] })).toBeEnabled()
+    )
+    expect(screen.queryByText(/基础环境检查通过/)).toBeNull()
+    const message = ZH[`modal.env.${reason}`].replace("{node}", node)
+    expect(screen.getByText(message)).toBeInTheDocument()
+  })
+
+  it("accepts the documented minimum version and labels this a basic check", async () => {
+    registerBundle(EN)
+    publishHost({
+      execute: jest.fn(async (command: string) => ({
+        code: 0,
+        success: true,
+        stdout: command === "node" ? "v18.0.0\n" : "8.1.0\n",
+        stderr: "",
+      })),
+    })
+    renderModal()
+    fireEvent.click(screen.getByRole("button", { name: EN["modal.env.check"] }))
+    expect(await screen.findByText(/v18\.0\.0/)).toHaveTextContent(/basic check passed/i)
+  })
+
   it("reports missing when the toolchain check exits non-zero", async () => {
     publishHost({
       execute: jest.fn(async () => ({

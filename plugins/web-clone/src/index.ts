@@ -40,6 +40,7 @@ export type WebCloneParseError =
   | { code: "unexpectedArg"; value: string }
   | { code: "invalidValue"; flag: string; value: string }
   | { code: "convertWithUrl" }
+  | { code: "unclosedQuote" }
 
 interface ParsedCommand {
   url?: string
@@ -80,6 +81,30 @@ const NUMBER_FLAGS = {
   "--max-file-size": "maxFileSize",
 } as const
 
+function splitArguments(raw: string): string[] | undefined {
+  const tokens: string[] = []
+  let value = ""
+  let quote: string | undefined
+  let started = false
+  for (const char of raw) {
+    if (quote) {
+      if (char === quote) quote = undefined
+      else value += char
+    } else if (/\s/.test(char)) {
+      if (started) tokens.push(value)
+      value = ""
+      started = false
+    } else {
+      if ((char === "'" || char === '"') && (!started || /^--?[\w-]+=$/.test(value))) quote = char
+      else value += char
+      started = true
+    }
+  }
+  if (quote) return undefined
+  if (started) tokens.push(value)
+  return tokens
+}
+
 /**
  * Parse the raw slash-command argument string into a structured request.
  *
@@ -90,8 +115,8 @@ const NUMBER_FLAGS = {
  * flags accept the `--flag=value` form — the only way to pass a value that
  * starts with `-`.
  */
-export function parseWebCloneArgs(raw: string): ParsedCommand {
-  const tokens = raw.trim().split(/\s+/).filter(Boolean)
+export function parseWebCloneArgs(raw: string | readonly string[]): ParsedCommand {
+  const tokens = typeof raw === "string" ? splitArguments(raw) : raw
   const parsed: ParsedCommand = {
     mode: "bundle",
     allowPrivateHosts: false,
@@ -104,6 +129,10 @@ export function parseWebCloneArgs(raw: string): ParsedCommand {
     errors: [],
   }
 
+  if (!tokens) {
+    parsed.errors.push({ code: "unclosedQuote" })
+    return parsed
+  }
   for (let i = 0; i < tokens.length; i++) {
     let tok = tokens[i]!
     let inlineValue: string | undefined
@@ -117,14 +146,17 @@ export function parseWebCloneArgs(raw: string): ParsedCommand {
 
     /** A value-taking flag: `--flag=v`, or the next token when it isn't another flag. */
     const readValue = (): string | undefined => {
-      if (inlineValue !== undefined) return inlineValue
-      const next = tokens[i + 1]
-      if (next === undefined || next.startsWith("-")) {
+      const value = inlineValue ?? tokens[i + 1]
+      if (inlineValue === undefined && value?.startsWith("-")) {
         parsed.errors.push({ code: "missingValue", flag: tok })
         return undefined
       }
-      i++
-      return next
+      if (inlineValue === undefined) i++
+      if (!value?.trim()) {
+        parsed.errors.push({ code: "missingValue", flag: tok })
+        return undefined
+      }
+      return value
     }
 
     /** A boolean flag: `--flag=x` is an error — the flag takes no value. */
@@ -262,80 +294,49 @@ function isAbsolutePath(p: string): boolean {
   return /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
 }
 
-/** `~` is shell syntax — expanding it silently as a literal dir is worse than refusing. */
-function startsWithTilde(p: string): boolean {
-  return p.startsWith("~")
+function workspaceBase(rootDir: string | null, t: WebCloneTranslate): string {
+  const root = rootDir?.replace(/[\\/]+$/, "")
+  if (!root) throw new Error(t("noWorkspace"))
+  return root
 }
 
-/**
- * Join a workspace-relative path under `rootDir`, rejecting `..` segments.
- * Stripping only the leading separators left `..` free to walk back out, so
- * `-o ../../../.ssh/authorized_keys` silently wrote outside the workspace
- * while still reading as a workspace-relative path. (An ABSOLUTE path is a
- * separate, deliberate escape hatch handled by the callers.)
- */
-function joinUnderWorkspace(rootDir: string, rel: string, t: WebCloneTranslate): string {
-  const sep = rootDir.includes("\\") ? "\\" : "/"
-  const base = rootDir.replace(/[\\/]+$/, "")
-  const segments = rel
-    .replace(/^[\\/]+/, "")
-    .split(/[\\/]+/)
-    .filter(Boolean)
-  if (segments.some((segment) => segment === "..")) {
-    throw new Error(t("outsideWorkspace", { path: rel }))
+export function resolveInputPath(
+  path: string,
+  rootDir: string | null,
+  t: WebCloneTranslate = englishWebCloneT
+): string {
+  const base = workspaceBase(rootDir, t)
+  if (path.startsWith("~")) throw new Error(t("tildeUnsupported", { path }))
+  const sep = base.includes("\\") || /^[A-Za-z]:$/.test(base) ? "\\" : "/"
+  let relative = path
+  if (isAbsolutePath(path)) {
+    const normalized = path.replace(/\\/g, "/")
+    const prefix = base.replace(/\\/g, "/")
+    if (normalized !== prefix && !normalized.startsWith(`${prefix}/`)) {
+      throw new Error(t("outsideWorkspace", { path }))
+    }
+    relative = normalized.slice(prefix.length)
   }
-  // Normalize away "." segments so "./snap" lands at <root>/snap, not
-  // <root>/./snap — the engine would work either way, but the resolved path
-  // is what the user sees in the result line.
-  const clean = segments.filter((segment) => segment !== ".").join(sep)
-  return clean ? base + sep + clean : base
+  const segments = relative.split(/[\\/]+/).filter((segment) => segment && segment !== ".")
+  if (segments.includes("..")) throw new Error(t("outsideWorkspace", { path }))
+  return [base, ...segments].join(sep)
 }
 
-/**
- * Resolve the output path to an absolute path. Explicit absolute paths pass
- * through; otherwise the output resolves under the open Source-Control
- * workspace — `snapshots/<host>-<stamp>` for snapshots,
- * `snapshots/convert-<stamp>` for `--convert`. `stamp` is injected for
- * deterministic tests.
- */
 export function resolveOutput(
   parsed: ParsedCommand,
   rootDir: string | null,
   stamp: string,
   t: WebCloneTranslate = englishWebCloneT
 ): string {
-  const explicit = parsed.output
-  if (explicit) {
-    if (startsWithTilde(explicit)) throw new Error(t("tildeUnsupported", { path: explicit }))
-    if (isAbsolutePath(explicit)) return explicit
-    if (!rootDir) throw new Error(t("noWorkspace"))
-    return joinUnderWorkspace(rootDir, explicit, t)
-  }
-  if (!rootDir) {
-    throw new Error(t("noWorkspace"))
-  }
-  const sep = rootDir.includes("\\") ? "\\" : "/"
-  const base = rootDir.replace(/[\\/]+$/, "")
-  const dir = parsed.convertLocal
-    ? `snapshots${sep}convert-${stamp}`
-    : `snapshots${sep}${safeHostSlug(parsed.url ?? "")}-${stamp}`
+  const host = parsed.convertLocal ? "convert" : safeHostSlug(parsed.url ?? "")
   const suffix = !parsed.convertLocal && parsed.mode === "single" ? ".html" : ""
-  return base + sep + dir + suffix
-}
-
-/**
- * Resolve the `--convert` input path under the workspace — same confinement
- * as the output path (absolute passes through, relative joins, `..` rejected).
- */
-export function resolveInputPath(
-  path: string,
-  rootDir: string | null,
-  t: WebCloneTranslate = englishWebCloneT
-): string {
-  if (startsWithTilde(path)) throw new Error(t("tildeUnsupported", { path }))
-  if (isAbsolutePath(path)) return path
-  if (!rootDir) throw new Error(t("noWorkspace"))
-  return joinUnderWorkspace(rootDir, path, t)
+  const output = resolveInputPath(
+    parsed.output ?? `snapshots/${host}-${stamp}${suffix}`,
+    rootDir,
+    t
+  )
+  if (output === workspaceBase(rootDir, t)) throw new Error(t("newOutput"))
+  return output
 }
 
 /** A filesystem-safe token derived from the URL host, for the default output dir. */
@@ -404,7 +405,8 @@ function translateParseError(e: WebCloneParseError, t: WebCloneTranslate): strin
     case "invalidValue":
       return t("invalidValue", { flag: e.flag, value: e.value })
     case "convertWithUrl":
-      return t("convertWithUrl")
+    case "unclosedQuote":
+      return t(e.code)
   }
 }
 
@@ -460,7 +462,7 @@ export interface WebCloneCommandDeps {
  * transcript, not just a transient toast.
  */
 export async function runWebCloneCommand(
-  raw: string,
+  raw: string | readonly string[],
   deps: WebCloneCommandDeps
 ): Promise<{ ok: boolean; message: string }> {
   const t = deps.t ?? englishWebCloneT
@@ -482,6 +484,7 @@ export async function runWebCloneCommand(
     output = resolveOutput(parsed, rootDir, String(deps.now()), t)
     if (parsed.convertLocal) {
       convertLocal = resolveInputPath(parsed.convertLocal, rootDir, t)
+      if (output === convertLocal) throw new Error(t("newOutput"))
     }
   } catch (err) {
     return { ok: false, message: `web-clone: ${err instanceof Error ? err.message : String(err)}` }
@@ -538,11 +541,6 @@ export default definePlugin({
   activate: (ctx: PluginContext) => {
     const t: WebCloneTranslate = (key, params) => ctx.i18n.t(key, params)
 
-    // The slash command is DECLARED in plugin.json (`commands[]`) and handled
-    // here. `hooks.onCommand` receives whitespace-split argv, so the raw tail
-    // is rejoined for handlers that parse their own argument string. The
-    // structured `{ handled, message }` return makes the result line the
-    // command's chat response — not a generic placeholder.
     ctx.logger.info("web-clone plugin activated")
     return {
       onCommand: async (command: string, args: string[], context?: PluginCommandContext) => {
@@ -552,7 +550,7 @@ export default definePlugin({
           ctx.ui.showToast(message, "error")
           return { handled: true, message }
         }
-        const result = await runWebCloneCommand(context?.rawArgs ?? args.join(" "), {
+        const result = await runWebCloneCommand(context?.rawArgs ?? args, {
           // The snapshot engine is a host tool: the host runs it (desktop
           // only), checks this plugin's network allowlist against the target,
           // and requires the network + filesystem permissions it declares.
