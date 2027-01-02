@@ -6,6 +6,12 @@ import {
 } from "@cognia/plugin-sdk"
 
 import { FeishuApiError } from "./api"
+import {
+  calendarCheckpoint,
+  CalendarCheckpointUnavailable,
+  deletionFingerprint,
+  type SyncState,
+} from "./checkpoint"
 import { calendarAccessCode, calendarConnection, connectedCalendarClient } from "./connection"
 
 export type CalendarSyncHost = {
@@ -20,14 +26,6 @@ export type CalendarSyncHost = {
     | "listSubscriptions"
     | "checkAccountHealth"
   >
-}
-
-type PendingDelivery = { previous?: string; target?: string; nonce?: string }
-
-interface SyncState {
-  version: 2
-  fingerprints: Record<string, string>
-  pending?: Record<string, PendingDelivery>
 }
 
 /** One event's move to a new fingerprint. `kind` is absent when nobody is told. */
@@ -124,27 +122,16 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
     checkAbort(signal)
     let published = 0
     let failure: unknown
-    const state = async (): Promise<SyncState> => {
-      const stored = await host.storage.get<SyncState>(storageKey)
-      if (!stored || stored.version !== 2) return { version: 2, fingerprints: {} }
-      if (!stored.fingerprints || typeof stored.fingerprints !== "object")
-        throw new Error("Unsupported Feishu calendar sync checkpoint")
-      return stored
-    }
-    // ctx.storage logs and swallows some browser write failures (quota), so a
-    // write-ahead entry or fingerprint counts only once it reads back.
-    const save = async (value: SyncState, abort: AbortSignal) => {
-      abort.throwIfAborted()
-      await host.storage.set(storageKey, value)
-      const stored = await host.storage.get<SyncState>(storageKey)
-      // Compare the JSON form: storage drops undefined fields.
-      if (canonical(stored) !== canonical(JSON.parse(JSON.stringify(value)))) {
-        throw Object.assign(new Error("Feishu calendar checkpoint could not be saved"), {
-          name: "CalendarCheckpointUnavailable",
-        })
+    const checkpoint = calendarCheckpoint(host.storage, storageKey)
+    const readCheckpoint = async <T>(read: () => Promise<T>) => {
+      try {
+        return await read()
+      } catch (error) {
+        failure = error
+        throw error
       }
-      abort.throwIfAborted()
     }
+    let baseline: SyncState | undefined
     const deliveryId = async (
       { eventId, kind, previous, fingerprint }: Transition,
       nonce: string | undefined
@@ -173,7 +160,8 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
           calendarId,
           threadKey: JSON.stringify([calendarId, eventId]),
           event,
-          title: typeof event.summary === "string" ? event.summary : eventId,
+          title:
+            typeof event.summary === "string" && event.summary.trim() ? event.summary : eventId,
           change: kind,
         },
       })
@@ -181,10 +169,8 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       if (inserted) published += 1
     }
     /**
-     * Publish and settle one batch with two checkpoint writes, whatever its size:
-     * every delivery is written ahead, then all fingerprints settle together. A
-     * crash in between replays the batch under the stored nonces, which the Host
-     * deduplicates. Returns the settled checkpoint.
+     * Publish only after the pending nonces are durable. If settlement stops
+     * between segments the Host deduplicates the replay under those nonces.
      */
     const settleBatch = async (
       current: SyncState,
@@ -196,7 +182,8 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       const fingerprints = new Map(Object.entries(current.fingerprints))
       // `fromEntries` defines own properties, so an id such as "__proto__" is data.
       const snapshot = (): SyncState => ({
-        version: 2,
+        version: current.version,
+        ...(current.segments ? { segments: current.segments } : {}),
         fingerprints: Object.fromEntries(fingerprints),
         ...(pending.size ? { pending: Object.fromEntries(pending) } : {}),
       })
@@ -216,7 +203,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       }
       // Write ahead without event content. Fingerprints stay at the last settled
       // value until the publications they describe were accepted.
-      if (transitions.some(({ kind }) => kind)) await save(snapshot(), abort)
+      if (transitions.some(({ kind }) => kind)) await checkpoint.save(snapshot(), abort)
       const settle = ({ eventId, fingerprint }: Transition) => {
         fingerprints.set(eventId, fingerprint)
         pending.delete(eventId)
@@ -235,7 +222,11 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
                 if (prior) pending.set(eventId, prior)
                 else pending.delete(eventId)
               }
-              await save(snapshot(), abort)
+              await checkpoint.save(
+                snapshot(),
+                abort,
+                transitions.slice(0, index).map((t) => t.eventId)
+              )
             }
             throw error
           }
@@ -243,7 +234,11 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         settle(transition)
       }
       const settled = snapshot()
-      await save(settled, abort)
+      await checkpoint.save(
+        settled,
+        abort,
+        transitions.map((t) => t.eventId)
+      )
       return settled
     }
     const settleAll = async (
@@ -289,9 +284,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       const previous = previousFingerprint(current, eventId)
       const pending = isPending(current, eventId)
       if (previous?.startsWith("deleted:") && !pending) return
-      const fingerprint = previous?.startsWith("deleted:")
-        ? previous
-        : `deleted:${previous ?? (await digest(event))}`
+      const fingerprint = previous?.startsWith("deleted:") ? previous : deletionFingerprint()
       const kind = previous || incremental || pending ? "deleted" : undefined
       return { eventId, event, kind, previous, fingerprint }
     }
@@ -315,8 +308,8 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
       async fetchPage({ mode, cursor, page, signal: abort }) {
         // An accepted publication may have outlived its fingerprint write.
         // Incremental pages cannot repair a transition that reverted or vanished.
-        const recovering = await state()
-        if (mode === "incremental" && Object.keys(recovering.pending ?? {}).length)
+        baseline = await readCheckpoint(() => checkpoint.header(mode === "incremental" || !!page))
+        if (mode === "incremental" && Object.keys(baseline?.pending ?? {}).length)
           syncCursorInvalid()
         try {
           const client = await connectedCalendarClient(host, integrationAccountId, abort)
@@ -351,7 +344,11 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
         }
       },
       async applyPage({ items, deleted }, { mode, signal: abort }) {
-        const current = await state()
+        const initial = baseline
+        const ids = [...items.map((item) => item.event_id as string), ...deleted]
+        const current: SyncState = initial
+          ? await readCheckpoint(() => checkpoint.load(initial, ids, abort))
+          : { version: 2, fingerprints: {} }
         const transitions: Transition[] = []
         for (const event of items) {
           const eventId = event.event_id as string
@@ -361,21 +358,26 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
               : await changeOf(current, eventId, event)
           if (transition) transitions.push(transition)
         }
+        if (!initial && !transitions.length) await checkpoint.save(current, abort)
         const settled = await settleAll(current, transitions, abort)
         const known = deleted.filter(
           (eventId) => Object.hasOwn(settled.fingerprints, eventId) || isPending(settled, eventId)
         )
         await settleAll(settled, await tombstones(settled, known), abort)
       },
-      async listKnownIds() {
-        const current = await state()
+      async listKnownIds(abort) {
+        const current = await readCheckpoint(async () =>
+          checkpoint.load((await checkpoint.header(true))!, undefined, abort)
+        )
         const live = Object.entries(current.fingerprints)
           .filter(([, fingerprint]) => !fingerprint.startsWith("deleted:"))
           .map(([id]) => id)
         return [...new Set([...live, ...Object.keys(current.pending ?? {})])]
       },
       async tombstone(ids, { signal: abort }) {
-        const current = await state()
+        const current = await readCheckpoint(async () =>
+          checkpoint.load((await checkpoint.header(true))!, ids, abort)
+        )
         await settleAll(current, await tombstones(current, ids), abort)
       },
       async complete({ signal: abort }) {
@@ -422,6 +424,7 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
                 : "CalendarConnectionUnavailable",
           })
       }
+      if (failure instanceof CalendarCheckpointUnavailable) throw failure
       const code = calendarAccessCode(failure)
       if (code)
         throw Object.assign(new Error(code), {
@@ -570,8 +573,12 @@ export function createCalendarSync(host: CalendarSyncHost, lifecycleSignal?: Abo
           // Account/calendar ids are operational metadata; payloads and provider
           // error bodies stay out of scheduled-task logs.
           if (calendarAccessCode(error)) await host.integrations.checkAccountHealth(account.id)
+          const reason =
+            error instanceof CalendarCheckpointUnavailable
+              ? "calendar-checkpoint-unavailable"
+              : (calendarAccessCode(error) ?? "calendar-unavailable")
           errors.push(
-            `Calendar synchronization failed for account ${account.id}, calendar ${calendarId}: ${calendarAccessCode(error) ?? "calendar-unavailable"}`
+            `Calendar synchronization failed for account ${account.id}, calendar ${calendarId}: ${reason}`
           )
           if (calendarAccessCode(error)) break
         }

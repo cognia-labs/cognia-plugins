@@ -3,7 +3,7 @@
   "name": "Feishu Calendar",
   "icon": "assets/icon.png",
   "nameKey": "manifest.name",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Feishu calendar reads, governed event writes and durable incremental synchronization using shared Feishu OAuth.",
   "descriptionKey": "manifest.description",
   "type": "frontend",

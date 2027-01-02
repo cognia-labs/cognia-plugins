@@ -3,6 +3,7 @@ import type {
   IntegrationActionHandler,
   IntegrationAccountStatusProvider,
   IntegrationResourceProvider,
+  IntegrationResourcePage,
   PluginIntegrationDef,
 } from "@cognia/plugin-sdk/api/integration"
 import manifestJson from "../plugin.json"
@@ -227,19 +228,40 @@ export const syncCalendar: IntegrationActionHandler = (input, context) => {
 
 export const listCalendarResources: IntegrationResourceProvider = async (query, context) => {
   if (query.kind !== "calendar") throw new Error("Unsupported Feishu Calendar resource kind")
-  const page = await client(context).listCalendars({
-    cursor: query.cursor,
-    limit: query.limit,
-  })
-  return {
-    items: page.calendar_list.map((calendar) => ({
-      kind: "calendar",
-      id: calendar.calendar_id,
-      name: calendar.summary ?? calendar.calendar_id,
-    })),
-    nextCursor: page.page_token,
-    syncedAt: new Date().toISOString(),
-  }
+  const calendarClient = client(context)
+  const search = query.query?.trim().toLowerCase()
+  const limit = query.limit ?? 50
+  const items: IntegrationResourcePage["items"] = []
+  // The provider's minimum page is 50. A Host page may end inside that page.
+  const resume = query.cursor?.match(/^calendar:(\d+):(.*)$/s)
+  let cursor = resume ? resume[2] || undefined : query.cursor
+  let offset = resume ? Number(resume[1]) : 0
+  const seen = new Set<string>()
+  do {
+    if (cursor) seen.add(cursor)
+    const page = await calendarClient.listCalendars({ cursor, limit: 50 })
+    const matches = page.calendar_list.filter(
+      ({ calendar_id, summary }) =>
+        !search ||
+        calendar_id.toLowerCase().includes(search) ||
+        summary?.toLowerCase().includes(search)
+    )
+    const until = offset + limit - items.length
+    for (const calendar of matches.slice(offset, until))
+      items.push({
+        kind: "calendar",
+        id: calendar.calendar_id,
+        name: calendar.summary?.trim() || calendar.calendar_id,
+      })
+    if (until < matches.length) {
+      cursor = `calendar:${until}:${cursor ?? ""}`
+      break
+    }
+    offset = 0
+    cursor = page.has_more ? page.page_token : undefined
+    if (cursor && seen.has(cursor)) throw new Error("Repeated calendar discovery page token")
+  } while (cursor && items.length < limit)
+  return { items, nextCursor: cursor, syncedAt: new Date().toISOString() }
 }
 
 export const checkCalendarHealth: IntegrationAccountStatusProvider = async (context) => {

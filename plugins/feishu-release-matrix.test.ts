@@ -84,7 +84,8 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
   const transactions = new Map<string, Transaction>()
   const commands: Array<{ command: string; pluginId?: string }> = []
   const secrets = new Map<string, string>()
-  const alarms = new Map<string, number>()
+  const alarms = new Map<string, { fireAtMs: number; generation: number }>()
+  let alarmGeneration = 0
   const permissions = new Map<string, Set<string>>()
   const lifecycle: Array<{ id: string; status: string; version: string }> = []
   let unsubscribe: (() => void) | undefined
@@ -247,11 +248,13 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
     }
     if (command === "scheduler_arm_task") {
       const { taskId, fireAtMs } = args.input as { taskId: string; fireAtMs: number }
-      alarms.set(taskId, fireAtMs)
-      return
+      const generation = alarmGeneration++
+      alarms.set(taskId, { fireAtMs, generation })
+      return generation
     }
     if (command === "scheduler_disarm_task") {
-      alarms.delete(args.taskId as string)
+      const taskId = args.taskId as string
+      if (alarms.get(taskId)?.generation === args.generation) alarms.delete(taskId)
       return
     }
     if (pluginId && command === "plugin_permission_list")
@@ -330,6 +333,7 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
     lifecycle.length = 0
     secrets.clear()
     alarms.clear()
+    alarmGeneration = 0
     permissions.clear()
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} })
     store.setState({
@@ -528,7 +532,8 @@ describe("Feishu release matrix through the real PluginManager (ADR-0246 ES-34)"
       pluginId: CALENDAR,
       handler: "syncSubscribedCalendars",
     })
-    expect(alarms.get(tasks[0].id)).toBeGreaterThan(Date.now())
+    expect(alarms.get(tasks[0].id)?.fireAtMs).toBeGreaterThan(Date.now())
+    expect(alarms.get(tasks[0].id)?.generation).toBe(0)
     await manager.setPluginIntent(CALENDAR, "disabled", "release-matrix")
     expect(alarms.has(tasks[0].id)).toBe(false)
     expect(permissions.get(CALENDAR)?.has("sync:run")).toBe(false)

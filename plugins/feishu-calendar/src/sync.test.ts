@@ -35,6 +35,22 @@ const allowRetry = () =>
     backoffUntil: undefined,
   })
 import { createCalendarSync, type CalendarSyncHost } from "./sync"
+import { feishuCalendarIntegration } from "./index"
+import { createIntegrationAccount, createIntegrationSubscription } from "@/lib/db/integrations"
+import { publishIntegrationEvent } from "@/lib/integrations/events"
+import {
+  registerIntegrationDefinitions,
+  __resetIntegrationRegistryForTesting,
+} from "@/lib/integrations/registry"
+
+jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
+  ensureTriggerSubscriptions: async () => undefined,
+  explainTriggerMatches: () => [],
+}))
+jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({ dispatchTrigger: jest.fn() }))
+jest.mock("@/lib/issues/github-event-refresh", () => ({
+  GithubEventIssueRefresher: { relevant: () => false },
+}))
 
 function fixture() {
   const values = new Map<string, unknown>()
@@ -293,6 +309,10 @@ it.each(["cancellation", "tombstone"])(
     f.page(first === "cancellation" ? [{ event_id: "ev", status: "cancelled" }] : [], "lost")
     await expect(f.sync.syncCalendar("a", "cal")).rejects.toThrow("sync-failed")
     await allowRetry()
+    expect(
+      (f.values.get('calendar-sync:["a","cal"]') as { pending: { ev: { previous: string } } })
+        .pending.ev.previous
+    ).toBe(saved.fingerprints.ev)
     if (first === "tombstone") await f.host.sync.reset(targetKey())
     f.page(first === "cancellation" ? [] : [{ event_id: "ev", status: "cancelled" }], "rebuilt")
     await f.sync.syncCalendar("a", "cal")
@@ -302,7 +322,7 @@ it.each(["cancellation", "tombstone"])(
     expect(f.published.size).toBe(2)
     expect(f.values.get('calendar-sync:["a","cal"]')).toEqual({
       version: 2,
-      fingerprints: { ev: `deleted:${saved.fingerprints.ev}` },
+      fingerprints: { ev: `deleted:${Math.ceil(Date.now() / 86_400_000) + 30}` },
     })
     expect(await cursor()).toMatchObject({ cursor: "rebuilt" })
   }
@@ -881,6 +901,117 @@ it("rotates the pending delivery when the remote target changes during recovery"
   expect(f.published.size).toBe(4)
 })
 
+it("gives blank and missing event summaries stable distinct Inbox titles", async () => {
+  const f = fixture()
+  const events = [
+    { event_id: "blank", summary: "  " },
+    { event_id: "empty", summary: "" },
+    { event_id: "missing" },
+  ]
+  f.page(events)
+  expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 3 })
+  expect(f.publishEvent.mock.calls.map(([e]) => e)).toMatchObject(
+    events.map((e) => ({
+      payload: {
+        title: e.event_id,
+        threadKey: JSON.stringify(["cal", e.event_id]),
+        change: "created",
+      },
+    }))
+  )
+  const pluginId = "feishu-calendar"
+  const { id, label, resourceKinds, eventTypes, inboxProjections } = feishuCalendarIntegration
+  registerIntegrationDefinitions({
+    pluginId,
+    definitions: [
+      { id, label, resourceKinds, eventTypes, inboxProjections, actions: [], authStrategies: [] },
+    ],
+    handlers: {},
+  })
+  try {
+    const account = await createIntegrationAccount(pluginId, {
+      integrationId: id,
+      providerId: "feishu",
+      authSessionId: "test",
+      remoteAccountId: "a",
+      label: "Calendar",
+    })
+    await createIntegrationSubscription(pluginId, {
+      integrationId: id,
+      accountId: account.id,
+      resourceKind: "calendar",
+      resourceId: "cal",
+      eventTypes: ["calendar.event.created"],
+      inboxProjectionId: "calendar-event",
+    })
+    for (const [envelope] of f.publishEvent.mock.calls) {
+      const event = { ...envelope, accountId: account.id } as Parameters<
+        typeof publishIntegrationEvent
+      >[1]
+      expect((await publishIntegrationEvent(pluginId, event)).inbox.admitted).toBe(1)
+      expect((await publishIntegrationEvent(pluginId, event)).inserted).toBe(false)
+    }
+    expect(await getDb().messages.count()).toBe(3)
+    expect((await getDb().sessions.toArray()).map((s) => s.title).sort()).toEqual([
+      "blank",
+      "empty",
+      "missing",
+    ])
+  } finally {
+    __resetIntegrationRegistryForTesting()
+  }
+  f.page(events, "s2")
+  expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 0 })
+})
+
+it.each([
+  undefined,
+  { version: 1 },
+  { version: 2, fingerprints: [] },
+  { version: 2, fingerprints: { bad: 3 } },
+])("stops before an incremental request if the baseline is unavailable (%p)", async (missing) => {
+  const f = fixture()
+  f.page([{ event_id: "a" }, { event_id: "b" }], "base")
+  await f.sync.syncCalendar("a", "cal")
+  const key = 'calendar-sync:["a","cal"]'
+  const previous = f.values.get(key)
+  jest.mocked(f.host.storage.get).mockResolvedValueOnce(missing)
+  f.page([{ event_id: "b", summary: "changed" }], "next")
+  await expect(f.sync.syncCalendar("a", "cal")).rejects.toThrow(/checkpoint.*(restore|reset)/i)
+  expect(f.request).toHaveBeenCalledTimes(1)
+  expect(f.values.get(key)).toEqual(previous)
+  expect(await cursor()).toMatchObject({ cursor: "base" })
+  await allowRetry()
+  expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 1 })
+  expect(f.publishEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    eventType: "calendar.event.updated",
+  })
+  expect(Object.keys((f.values.get(key) as { fingerprints: object }).fingerprints).sort()).toEqual([
+    "a",
+    "b",
+  ])
+})
+
+it("names the missing checkpoint in scheduled sync diagnostics", async () => {
+  const f = fixture()
+  f.page([event()], "base")
+  await f.sync.syncCalendar("a", "cal")
+  f.values.clear()
+  expect((await f.sync.syncSubscriptions()).errors).toEqual([
+    "Calendar synchronization failed for account a, calendar cal: calendar-checkpoint-unavailable",
+  ])
+  expect((await cursor())?.cursor).toBe("base")
+})
+
+it("persists an empty baseline before committing a cursor", async () => {
+  const f = fixture()
+  f.page([], "base")
+  await f.sync.syncCalendar("a", "cal")
+  expect(f.values.get('calendar-sync:["a","cal"]')).toEqual({ version: 2, fingerprints: {} })
+  f.page([event()], "next")
+  expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ mode: "incremental", published: 1 })
+})
+
 describe("checkpoint writes", () => {
   const key = 'calendar-sync:["a","cal"]'
   const many = (count: number, summary = "A") =>
@@ -898,6 +1029,95 @@ describe("checkpoint writes", () => {
     expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: count })
     expect(writes(f)).toHaveLength(2)
     expect(Object.keys(saved(f).fingerprints)).toHaveLength(count)
+    expect(saved(f).pending).toBeUndefined()
+  })
+
+  it("compacts legacy deletion markers under the shared quota and updates only touched segments", async () => {
+    const f = fixture()
+    const deletedId = (i: number) => `event-${String(i).padStart(30, "0")}`
+    const deleted = Array.from({ length: 22500 }, (_, i) => [
+      deletedId(i),
+      `deleted:${"1".repeat(64)}`,
+    ])
+    f.values.set(key, { version: 2, fingerprints: Object.fromEntries(deleted) })
+    const bytes = (k: string, v: unknown) => 2 * (50 + k.length + JSON.stringify(v).length)
+    const usage = () => [...f.values].reduce((n, [k, v]) => n + bytes(k, v), 0)
+    const quota = 5 * 1024 * 1024
+    expect(usage()).toBeLessThan(quota)
+    jest.mocked(f.host.storage.set).mockImplementation(async (k, v) => {
+      const old = f.values.has(k) ? bytes(k, f.values.get(k)) : 0
+      if (usage() - old + bytes(k, v) > quota) throw new Error("Plugin storage limit exceeded")
+      f.values.set(k, structuredClone(v))
+    })
+    const added = many(500).map((item, i) => ({
+      ...item,
+      event_id: `new-event-${String(i).padStart(26, "0")}`,
+    }))
+    f.page(added)
+    expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 500 })
+    expect(writes(f).length).toBeLessThan(100)
+    expect(usage()).toBeLessThan(quota)
+    jest.mocked(f.host.storage.set).mockClear()
+    const changed = { ...added[0], summary: "B" }
+    const late = { event_id: deletedId(0), status: "cancelled" }
+    f.page([late, changed], "s2")
+    expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 1 })
+    expect(f.publishEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+      eventType: "calendar.event.updated",
+    })
+    expect(writes(f).reduce((n, [k, v]) => n + bytes(k, v), 0)).toBeLessThan(300_000)
+    f.page([late, changed], "s3")
+    expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 0 })
+    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 24 * 60 * 60 * 1000)
+    try {
+      f.page([changed], "s4")
+      expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 0 })
+      expect(usage()).toBeLessThan(200_000)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it("replays the original delivery if a segment was persisted before settlement stopped", async () => {
+    const f = fixture()
+    f.page(many(500), "", "p2")
+    f.page(
+      many(500).map((e) => ({ ...e, event_id: `b-${e.event_id}` })),
+      "",
+      "p3"
+    )
+    f.page(
+      many(100).map((e) => ({ ...e, event_id: `c-${e.event_id}` })),
+      "base"
+    )
+    await f.sync.syncCalendar("a", "cal")
+    expect(f.values.size).toBeGreaterThan(1)
+    const all = f.publishEvent.mock.calls.map(
+      ([item]) => (item as unknown as { payload: { event: object } }).payload.event
+    )
+    const changed = { ...all[0], summary: "B" }
+    f.publishEvent.mockClear()
+    let stopped = false
+    jest.mocked(f.host.storage.set).mockImplementation(async (k, v) => {
+      f.values.set(k, structuredClone(v))
+      if (k !== key && !stopped) {
+        stopped = true
+        throw new Error("interrupted before journal commit")
+      }
+    })
+    f.page([changed], "lost")
+    await expect(f.sync.syncCalendar("a", "cal")).rejects.toThrow("sync-failed")
+    expect(stopped).toBe(true)
+    expect(await cursor()).toMatchObject({ cursor: "base" })
+    expect(f.publishEvent).toHaveBeenCalledTimes(1)
+    await allowRetry()
+    f.page([changed, ...all.slice(1, 500)], "", "p2")
+    f.page(all.slice(500, 1000), "", "p3")
+    f.page(all.slice(1000), "rebuilt")
+    expect(await f.sync.syncCalendar("a", "cal")).toMatchObject({ published: 0 })
+    expect(f.publishEvent).toHaveBeenCalledTimes(2)
+    expect(f.publishEvent.mock.calls[0][0].id).toBe(f.publishEvent.mock.calls[1][0].id)
+    expect(f.published.size).toBe(1101)
     expect(saved(f).pending).toBeUndefined()
   })
 

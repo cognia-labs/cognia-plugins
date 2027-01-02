@@ -42,10 +42,18 @@ reads. Only a completed scan commits its terminal cursor. Each pending
 transition stores a nonce alongside its fingerprints so a retry keeps the
 same delivery ID and a later identical change gets a fresh ID. Checkpoints
 exclude event content and credentials. Only new Host insertions count as
-published. A page is settled with two checkpoint writes: all its deliveries are
-written ahead, then all accepted fingerprints settle together, so a replay after
-a crash reuses the stored IDs. An unchanged page writes nothing. Expired tokens (190008) cause one full rescan. Missing entries and
-cancellation records produce tombstones.
+published. A page writes pending deliveries before publishing and settles
+accepted fingerprints before clearing their nonces. Small calendars use two
+writes per changed batch. Above 1,024 events, fingerprints move into 32
+segments and incremental updates rewrite only the affected segments. Legacy
+deletion markers acquire a 30-day retention window on upgrade. Expired tokens
+(190008) trigger a full scan. Missing entries and cancellations produce
+tombstones. An unchanged page needs no writes outside migration and expiry.
+
+If a cursor survives without its checkpoint, polling reports
+`calendar-checkpoint-unavailable` and leaves the cursor untouched. Restore the
+plugin storage for that account and calendar, or reset its Host sync target
+for a full scan. A reset without the original fingerprints can republish events.
 
 Revoked grants, changed connection revisions and disconnected connections stop
 sync without advancing its completed cursor. Background work never prompts for

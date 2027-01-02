@@ -60,14 +60,20 @@ completed migration does not exchange again. An interrupted exchange is never
 blindly replayed. A known legacy identity already owned by built-in Lark is
 refused before refresh; its original record is retained for explicit recovery.
 
-Until P5c, the Host adapter still serves `getSessions`/`getSession`, preserves old
-session ids as aliases, and accepts calendar's legacy `clientId` form field as
-an alias for `appId`. Calendar retains its current dependency and provider id.
-P5c must move its auth strategy and stored integration accounts to connection
-references and consumer grants, declare `requiresServices: {"auth.feishu":
-"^1.0.0"}`, and remove its App Secret form. Its API origin is still Feishu-only;
-Lark calendar support requires its own deployment-aware API changes in P5c.
-The P5d PII exemption removal is separate.
+## Calendar consumer
+
+[Feishu Calendar](../feishu-calendar/README.md) requires `auth.feishu@^1.0.0`.
+Enable this plugin or the built-in Lark provider. Calendar waits when the Host
+cannot find a compatible service. Select a connected account in Integrations
+and approve its calendar read grant. Write access is a separate grant. The
+Host owns the App ID and App Secret, so Calendar has no credential form.
+
+Calendar uses `open.feishu.cn` for `accounts.feishu.cn` and
+`open.larksuite.com` for `accounts.larksuite.com`. Check the connection issuer
+if the deployment is refused. For an inactive consumer, check the provider
+and service version. For a disconnected account, reconnect in the Host.
+For a missing consumer grant, review access for the selected account. To
+receive scheduled updates, enable a calendar or account subscription.
 
 ## Validation and distribution
 

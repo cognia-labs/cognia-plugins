@@ -126,6 +126,76 @@ describe("Feishu Calendar plugin", () => {
     ).rejects.toThrow("resource kind")
   })
 
+  it("filters before slicing, resumes within a provider page and stops at has_more=false", async () => {
+    const f = fixture()
+    const rows = Array.from({ length: 50 }, (_, i) => ({
+      calendar_id: `id-${i}`,
+      summary: i < 29 ? `Target ${i}` : "Unrelated",
+    }))
+    f.request.mockImplementation(async (input) => {
+      const url = new URL(input)
+      expect(url.searchParams.get("page_size")).toBe("50")
+      const second = url.searchParams.get("page_token") === "page-two"
+      return {
+        status: 200,
+        headers: {},
+        data: {
+          code: 0,
+          data: {
+            calendar_list: second
+              ? [{ calendar_id: "Target-by-id", summary: " " }, { calendar_id: "other" }]
+              : rows,
+            page_token: second ? "stale-last-token" : "page-two",
+            has_more: !second,
+          },
+        },
+      } as never
+    })
+    const query = { accountId: "account", kind: "calendar", limit: 25, query: " TARGET " }
+    const first = await calendar.listCalendarResources(query, f.context)
+    expect(first.items.map((item) => item.id)).toEqual(rows.slice(0, 25).map((r) => r.calendar_id))
+    expect(first.nextCursor).toBeDefined()
+    const second = await calendar.listCalendarResources(
+      { ...query, cursor: first.nextCursor },
+      f.context
+    )
+    expect(second.items.map((item) => item.id)).toEqual([
+      "id-25",
+      "id-26",
+      "id-27",
+      "id-28",
+      "Target-by-id",
+    ])
+    expect(second.items.at(-1)?.name).toBe("Target-by-id")
+    expect(second.nextCursor).toBeUndefined()
+  })
+
+  it("continues discovery past a page without matches and rejects a repeated page", async () => {
+    const f = fixture()
+    const reply = (id: string, token?: string) =>
+      f.request.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        data: {
+          code: 0,
+          data: {
+            calendar_list: [{ calendar_id: id }],
+            has_more: !!token,
+            page_token: token ?? "stale",
+          },
+        },
+      } as never)
+    const query = { accountId: "account", kind: "calendar", limit: 50, query: "Target" }
+    reply("no-match", "next")
+    reply("Target")
+    const matches = await calendar.listCalendarResources(query, f.context)
+    expect(matches.items.map((item) => item.id)).toEqual(["Target"])
+    expect(matches.nextCursor).toBeUndefined()
+    reply("other", "loop")
+    reply("other", "loop")
+    await expect(calendar.listCalendarResources(query, f.context)).rejects.toThrow(/repeated/i)
+  })
+
   it("registers and disposes the actual scheduled sync handler", async () => {
     const disposers: Array<() => void> = []
     const dispose = jest.fn()
