@@ -109,7 +109,7 @@ describe("decideNextAction", () => {
       aiReturning("I think we should read more")
     )
     expect(decision.action).toBe("read")
-    expect(tokens).toBe(0)
+    expect(tokens).toBe(7)
   })
 
   it("rethrows a fatal model precondition instead of burning steps on the fallback", async () => {

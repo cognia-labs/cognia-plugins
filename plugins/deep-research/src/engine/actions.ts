@@ -6,7 +6,7 @@
  */
 import type { AiBridge } from "../lib/ai"
 import { completeJson } from "../lib/ai"
-import { extractJson } from "../lib/json"
+import { tryExtractJson } from "../lib/json"
 import { classifyResearchError } from "../errors"
 import type { ResearchAction } from "../types"
 import { canAnswer } from "./budget"
@@ -44,11 +44,21 @@ export async function decideNextAction(
   )
 
   try {
-    const res = await completeJson<RawDecision>(ai, messages, (t) => extractJson<RawDecision>(t), {
-      temperature: 0.2,
-      maxTokens: 600,
-    })
-    return { decision: normalizeDecision(res.value, state, allowAnswer), tokens: res.tokens }
+    const res = await completeJson(
+      ai,
+      messages,
+      (t) => tryExtractJson<RawDecision | undefined>(t, undefined),
+      {
+        temperature: 0.2,
+        maxTokens: 600,
+      }
+    )
+    return {
+      decision: res.value
+        ? normalizeDecision(res.value, state, allowAnswer)
+        : heuristicDecision(state, allowAnswer),
+      tokens: res.tokens,
+    }
   } catch (err) {
     // A fatal precondition (no provider, revoked permission, PII refusal) or a
     // caller abort must not degrade into a heuristic move: the loop would

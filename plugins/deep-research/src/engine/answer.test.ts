@@ -73,6 +73,15 @@ describe("stripSourcesTail", () => {
     expect(stripSourcesTail(text)).toBe("Body.")
   })
 
+  it.each(["## 参考资料", "## References", "## Sources"])(
+    "drops a final %s section of Markdown links",
+    (heading) => {
+      expect(stripSourcesTail("Body.\n\n" + heading + "\n\n[Official](https://example.org)")).toBe(
+        "Body."
+      )
+    }
+  )
+
   it("keeps a Sources section that is not at the end", () => {
     const text = "## Sources\n- a\n\nMore prose follows."
     expect(stripSourcesTail(text)).toBe(text)

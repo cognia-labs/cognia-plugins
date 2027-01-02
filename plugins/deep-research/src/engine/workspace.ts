@@ -36,6 +36,7 @@ export interface ResearchState {
   searchedQueries: Set<string>
   /** Accepted evidence. */
   knowledge: KnowledgeItem[]
+  knowledgeVectors: Map<KnowledgeItem, number[]>
   badAttempts: number
   /** IterResearch memory: a compact running digest of what we've learned. */
   evolvingReport: string
@@ -68,6 +69,7 @@ export function initState(question: string, config: DeepSearchConfig): ResearchS
     visitedUrls: new Set(),
     searchedQueries: new Set(),
     knowledge: [],
+    knowledgeVectors: new Map(),
     badAttempts: 0,
     evolvingReport: "",
     steps: [],

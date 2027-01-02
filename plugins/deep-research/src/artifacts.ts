@@ -17,6 +17,7 @@ import type { DeepResearchResult } from "./types"
 export interface ReportArtifactOptions {
   sessionId?: string
   messageId?: string
+  signal?: AbortSignal
 }
 
 /**
@@ -29,6 +30,7 @@ export async function persistReport(
   report: DeepResearchResult,
   options: ReportArtifactOptions = {}
 ): Promise<string | undefined> {
+  if (options.signal?.aborted) return undefined
   try {
     return await ctx.artifact.createArtifact({
       title: report.title,
@@ -39,6 +41,7 @@ export async function persistReport(
       schemaVersion: 1,
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       ...(options.messageId ? { messageId: options.messageId } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
       metadata: {
         sourceOrigin: "tool",
         userInitiated: true,
@@ -47,7 +50,8 @@ export async function persistReport(
       },
     })
   } catch (err) {
-    ctx.logger.warn("deep-research: report artifact could not be saved", err)
+    if (!options.signal?.aborted)
+      ctx.logger.warn("deep-research: report artifact could not be saved", err)
     return undefined
   }
 }

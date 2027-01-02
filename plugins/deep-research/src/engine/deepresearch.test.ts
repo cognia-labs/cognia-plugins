@@ -1,3 +1,4 @@
+import { ResearchToolError } from "../errors"
 import type { AiBridge } from "../lib/ai"
 import { DEFAULT_CONFIG, type Citation, type EngineDeps, type SearchHit } from "../types"
 import {
@@ -363,4 +364,158 @@ describe("runDeepResearch", () => {
     expect(result.gaveUp).toBe(true)
     expect(result.report).toContain("cancelled")
   })
+})
+
+describe("report integrity", () => {
+  const outline = { title: "One", sections: [{ heading: "H1", question: "Q" }] }
+  it.each([
+    "  ",
+    "# One",
+    "## Sources\n[1] https://x.test",
+    "## References\n1. https://s0.com",
+    "## 参考资料\n1. https://s0.com",
+    "## Sources\n\n[Open article](https://s0.com)",
+    "[Article](https://s0.com)",
+    "Unsupported [77].",
+    "Unsupported [0].",
+    "Unsupported [1024].",
+    "## One\n\n[1]",
+  ])("falls back to renumbered sections on incomplete assembly %j", async (assembly) => {
+    const d = deps("")
+    const chat = d.ai.chat
+    d.ai.chat = async function* (messages, options) {
+      if (messages[0].content.includes("senior analyst assembling")) {
+        yield { content: assembly, usage: { totalTokens: 7 } }
+      } else yield* chat(messages, options)
+    }
+    const result = await runDeepResearch("topic", d, {}, outline)
+    expect(result).toMatchObject({ gaveUp: true, assembly: "fallback" })
+    expect(result.report).toContain("Section answer [1].")
+    expect(result.report).not.toContain("[77]")
+    expect(result.usage.totalTokens).toBe(22)
+  })
+
+  it("does not bind an unknown local marker to a different section's source", async () => {
+    const d = deps("")
+    const chat = d.ai.chat
+    d.ai.chat = async function* (messages, options) {
+      const role = messages[0].content
+      if (role.includes("senior analyst assembling")) yield { content: "" }
+      else if (role.includes("research analyst")) yield { content: "Claim [2]." }
+      else yield* chat(messages, options)
+    }
+    const result = await runDeepResearch(
+      "topic",
+      d,
+      {},
+      { ...outline, sections: [...outline.sections, { heading: "H2", question: "Q2" }] }
+    )
+    expect(result.assembly).toBe("fallback")
+    expect(result.report).toContain("## H1\nClaim")
+    expect(result.report).not.toContain("Claim [2].")
+  })
+
+  it("does not verify a section that has no answer", async () => {
+    const d = deps("")
+    const chat = d.ai.chat
+    d.ai.chat = async function* (messages, options) {
+      if (messages[0].content.includes("research analyst")) yield { content: "   " }
+      else yield* chat(messages, options)
+    }
+    const result = await runDeepResearch("topic", d, {}, outline)
+    expect(result).toMatchObject({
+      report: "",
+      gaveUp: true,
+      sections: [{ verification: "rejected" }],
+    })
+  })
+
+  it("stops immediately on a disabled search service", async () => {
+    const d = deps("")
+    d.ai.chat = jest.fn(d.ai.chat)
+    d.search = jest.fn(async () => {
+      throw new ResearchToolError("WEB_DISABLED", "disabled")
+    })
+    await expect(runDeepResearch("topic", d)).rejects.toMatchObject({ code: "WEB_DISABLED" })
+    expect(d.search).toHaveBeenCalledTimes(1)
+    expect(d.ai.chat).not.toHaveBeenCalled()
+  })
+
+  it("does not plan after cancellation while scouting", async () => {
+    const d = deps("")
+    const ac = new AbortController()
+    d.signal = ac.signal
+    d.search = async () => {
+      ac.abort()
+      return []
+    }
+    d.ai.chat = jest.fn(d.ai.chat)
+    const result = await runDeepResearch("topic", d)
+    expect(d.ai.chat).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ aborted: true, gaveUp: true, sections: [] })
+  })
+})
+
+describe("whole-report token accounting", () => {
+  const outline = {
+    title: "T",
+    sections: Array.from({ length: 6 }, (_, i) => ({ heading: "H" + i, question: "Q" + i })),
+  }
+  it("stops every worker after its one in-flight call when that batch exhausts the budget", async () => {
+    const engine = deps("")
+    const chat = jest.fn(async function* () {
+      yield { content: '{"action":"search","queries":["q"]}', usage: { totalTokens: 1000 } }
+    })
+    engine.ai.chat = chat
+    engine.search = jest.fn(engine.search)
+    const result = await runDeepResearch("topic", engine, { tokenBudget: 1000 }, outline)
+    expect(chat).toHaveBeenCalledTimes(3)
+    expect(engine.search).not.toHaveBeenCalled()
+    expect(result).toMatchObject({
+      gaveUp: true,
+      assembly: "skipped",
+      report: "",
+      usage: { totalTokens: 3000 },
+    })
+    expect(result.sections).toHaveLength(3)
+    expect(result.sections.every((s) => s.verification === "budget")).toBe(true)
+  })
+  it.each([undefined, 119999, 120000])(
+    "caps a report across sections at %s tokens",
+    async (tokenBudget) => {
+      const engine = deps("")
+      const base = engine.ai.chat
+      const chat = jest.fn<ReturnType<AiBridge["chat"]>, Parameters<AiBridge["chat"]>>(
+        async function* (messages, options) {
+          for await (const chunk of base(messages, options))
+            yield { ...chunk, usage: { totalTokens: 9000 } }
+        }
+      )
+      engine.ai.chat = chat
+      const result = await runDeepResearch(
+        "topic",
+        engine,
+        tokenBudget ? { tokenBudget } : {},
+        outline
+      )
+      expect(result).toMatchObject({
+        gaveUp: true,
+        assembly: "skipped",
+        usage: { totalTokens: 135000 },
+      })
+      expect(result.sections).toHaveLength(3)
+      expect(chat).toHaveBeenCalledTimes(15)
+      expect(result.report).toContain("Section answer [1].")
+    }
+  )
+  it.each(["invalid", "null", '{"sections":[null]}'])(
+    "charges a malformed outline before deciding whether to start a section %s",
+    async (response) => {
+      const engine = deps(response)
+      engine.ai.chat = jest.fn(engine.ai.chat)
+      const result = await runDeepResearch("topic", engine, { tokenBudget: 3 })
+      expect(engine.ai.chat).toHaveBeenCalledTimes(1)
+      expect(result).toMatchObject({ usage: { totalTokens: 3 }, gaveUp: true, sections: [] })
+    }
+  )
 })

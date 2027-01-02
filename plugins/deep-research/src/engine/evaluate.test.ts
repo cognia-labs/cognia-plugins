@@ -47,7 +47,7 @@ describe("evaluateAnswer", () => {
     expect(evaluation.reasons).toContain("unsupported claim")
   })
 
-  it("fails OPEN (pass=true) when the evaluator throws", async () => {
+  it("marks the answer unverified when the evaluator throws", async () => {
     const throwing: AiBridge = {
       chat: async function* () {
         throw new Error("boom")
@@ -55,7 +55,15 @@ describe("evaluateAnswer", () => {
       embed: async () => [],
     }
     const { evaluation, tokens } = await evaluateAnswer("q", "a", "e", throwing)
-    expect(evaluation.pass).toBe(true)
+    expect(evaluation).toMatchObject({ pass: false, unavailable: true })
     expect(tokens).toBe(0)
   })
 })
+
+it.each(["oops", "{}", '{"pass":"yes"}'])(
+  "does not count a malformed verdict as verification: %s",
+  async (text) => {
+    const result = await evaluateAnswer("q", "answer [1]", "[1] body", aiReturning(text))
+    expect(result).toMatchObject({ evaluation: { pass: false, unavailable: true }, tokens: 12 })
+  }
+)

@@ -34,6 +34,19 @@ describe("completeText", () => {
     expect(tokens).toBe(5 + 3 + 4)
   })
 
+  it("charges both the query and report once when a stream terminates abruptly", async () => {
+    const ai = bridgeFromChunks([])
+    ai.reportBudget = { used: 0, limit: 100 }
+    ai.onUsage = jest.fn()
+    ai.chat = async function* () {
+      yield { content: "partial", usage: { totalTokens: 4 } }
+      throw new Error("interrupted")
+    }
+    await expect(completeText(ai, [])).rejects.toThrow("interrupted")
+    expect(ai.reportBudget.used).toBe(4)
+    expect(ai.onUsage).toHaveBeenCalledTimes(1)
+    expect(ai.onUsage).toHaveBeenCalledWith(4)
+  })
   it("reports 0 tokens when usage is absent", async () => {
     const ai = bridgeFromChunks([{ content: "x" }])
     const { tokens } = await completeText(ai, [{ role: "user", content: "hi" }])

@@ -154,7 +154,12 @@ export async function runResearchTool(
   )
     return { ok: false, error: "Provide bare source domains, such as example.org." }
   const engine = buildEngineDeps(ctx, {
-    ...(toolCtx?.reportProgress ? { reportProgress: toolCtx.reportProgress } : {}),
+    ...(toolCtx?.reportProgress
+      ? {
+          reportProgress: (fraction: number, message?: string) =>
+            toolCtx.reportProgress?.(fraction * 100, message),
+        }
+      : {}),
     ...(toolCtx?.signal ? { signal: toolCtx.signal } : {}),
     // The tool call's own session + message — the host routes model and web
     // calls with them, and on a multi-session host there is nothing ambient
@@ -177,20 +182,32 @@ export async function runResearchTool(
         sections: questions.map((q) => ({ heading: q.trim(), question: q.trim() })),
       }
       const report = await runDeepResearch(query, deps, config, approved)
+      if (report.aborted || toolCtx?.signal?.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          error: "Deep Research was cancelled.",
+          tokens: report.usage.totalTokens,
+        }
+      }
       const sourceIds = new Map(report.citations.map((c, i) => [normalizeUrl(c.url), i + 1]))
       // A finished report is a document: keep a versioned, exportable copy in
       // the workspace. Best-effort — a host without artifact support still
       // gets the report inline. A cancelled run produced no real document, so
       // there is nothing worth filing.
-      const artifactId =
-        toolCtx?.signal?.aborted || report.sections.length === 0
-          ? undefined
-          : await persistReport(ctx, report, {
-              ...(toolCtx?.sessionId ? { sessionId: toolCtx.sessionId } : {}),
-              ...(toolCtx?.messageId ? { messageId: toolCtx.messageId } : {}),
-            })
+      const artifactId = !report.report.trim()
+        ? undefined
+        : await persistReport(ctx, report, {
+            ...(toolCtx?.sessionId ? { sessionId: toolCtx.sessionId } : {}),
+            ...(toolCtx?.messageId ? { messageId: toolCtx.messageId } : {}),
+            signal: toolCtx?.signal,
+          })
+      if (!artifactId) toolCtx?.signal?.throwIfAborted()
       return {
-        ok: true as const,
+        ok: Boolean(report.report.trim()),
+        ...(!report.report.trim()
+          ? { error: "The research budget ran out before any section was drafted." }
+          : {}),
         mode: "report" as const,
         title: report.title,
         report: report.report,
@@ -214,10 +231,12 @@ export async function runResearchTool(
           sourceIds: s.citations
             .map((c) => sourceIds.get(normalizeUrl(c.url)))
             .filter((id) => id !== undefined),
+          verification: s.verification,
           gaveUp: s.gaveUp,
           steps: s.steps,
           ...(s.aborted ? { aborted: true as const } : {}),
         })),
+        assembly: report.assembly,
         gaveUp: report.gaveUp,
         tokens: report.usage.totalTokens,
         ...(artifactId ? { artifactId } : {}),
@@ -230,6 +249,7 @@ export async function runResearchTool(
       mode: "search" as const,
       answer: result.answer,
       citations: result.citations,
+      verification: result.verification,
       gaveUp: result.gaveUp,
       ...(result.aborted ? { aborted: true as const } : {}),
       steps: result.steps.length,

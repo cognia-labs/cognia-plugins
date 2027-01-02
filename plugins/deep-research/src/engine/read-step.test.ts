@@ -137,3 +137,35 @@ describe("runReadStep", () => {
     expect(added).toHaveLength(2)
   })
 })
+
+it("embeds each distinct source once and stops before fetching when the workspace is full", async () => {
+  const s = initState("q", DEFAULT_CONFIG)
+  const read = jest.fn(async (url: string) => url)
+  const embed = jest.fn(async (texts: string[]) =>
+    texts.map((text) =>
+      Array.from({ length: 44 }, (_, i) => Number(text === "https://example.org/" + i))
+    )
+  )
+  const engine = deps({ read, embed })
+  for (let i = 0; i < 11; i++) {
+    s.candidates.push(
+      ...Array.from({ length: 4 }, (_, j) => hit("https://example.org/" + (4 * i + j)))
+    )
+    await runReadStep([], s, engine, 4)
+  }
+  expect(read).toHaveBeenCalledTimes(40)
+  expect(embed.mock.calls.map(([texts]) => texts.length)).toEqual(Array(10).fill(4))
+  expect(s.knowledge).toHaveLength(40)
+  expect(s.candidates).toHaveLength(4)
+})
+
+it("recovers missing vectors once and reuses them across subsequent reads", async () => {
+  const s = state()
+  const embed = jest
+    .fn(async (texts: string[]) => texts.map(() => [1, 0]))
+    .mockRejectedValueOnce(new Error("embedding unavailable"))
+  const engine = deps({ embed })
+  for (let i = 0; i < 3; i++) await runReadStep([], s, engine, 1)
+  expect(embed.mock.calls.map(([texts]) => texts.length)).toEqual([1, 2, 1])
+  expect(s.knowledge).toHaveLength(1)
+})

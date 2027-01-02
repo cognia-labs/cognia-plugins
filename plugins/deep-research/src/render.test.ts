@@ -40,6 +40,7 @@ const result: DeepSearchResult = {
   steps: [{ step: 1, action: "search", detail: "q" }],
   usage: { totalTokens: 1234 },
   gaveUp: false,
+  verification: "passed",
 }
 
 describe("renderResultCard", () => {
@@ -55,15 +56,19 @@ describe("renderResultCard", () => {
   })
 
   it("flags an answer forced out by the budget", () => {
-    expect(renderResultCard("Why?", { ...result, gaveUp: true }, t)).toContain(
-      "answered under budget limits"
-    )
+    expect(
+      renderResultCard("Why?", { ...result, gaveUp: true, verification: "budget" }, t)
+    ).toContain("answered under budget limits")
   })
 
   it("flags a cancelled run distinctly from a budget-forced one", () => {
-    expect(renderResultCard("Why?", { ...result, gaveUp: true, aborted: true }, t)).toContain(
-      "cancelled — partial findings"
-    )
+    expect(
+      renderResultCard(
+        "Why?",
+        { ...result, gaveUp: true, aborted: true, verification: "cancelled" },
+        t
+      )
+    ).toContain("cancelled — partial findings")
   })
 
   it("shows a source's publication date when the provider reported one", () => {
@@ -79,6 +84,7 @@ describe("renderReportCard", () => {
   const report: DeepResearchResult = {
     topic: "T",
     title: "Title",
+    assembly: "merged",
     report: "# Title\n\nBody",
     outline: {
       title: "Title",
@@ -88,8 +94,24 @@ describe("renderReportCard", () => {
       ],
     },
     sections: [
-      { heading: "H", question: "Q", answer: "A", citations: [], gaveUp: false, steps: 4 },
-      { heading: "H2", question: "Q2", answer: "A2", citations: [], gaveUp: false, steps: 5 },
+      {
+        heading: "H",
+        question: "Q",
+        answer: "A",
+        citations: [],
+        verification: "passed",
+        gaveUp: false,
+        steps: 4,
+      },
+      {
+        heading: "H2",
+        question: "Q2",
+        answer: "A2",
+        citations: [],
+        verification: "passed",
+        gaveUp: false,
+        steps: 5,
+      },
     ],
     citations: [],
     usage: { totalTokens: 99 },

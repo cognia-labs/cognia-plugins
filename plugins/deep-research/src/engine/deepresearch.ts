@@ -14,8 +14,11 @@
  * the appended Sources list uses — so inline markers resolve correctly in the
  * final report.
  */
-import { completeJson, completeText } from "../lib/ai"
-import { extractJson } from "../lib/json"
+import { completeJson, completeText, reportBudgetSpent } from "../lib/ai"
+import { tryExtractJson } from "../lib/json"
+import { isFatalResearchError, classifyResearchError } from "../errors"
+import { DEFAULT_CONFIG } from "../types"
+import { stripSourcesTail, hasAnswerBody } from "./answer"
 import { normalizeUrl } from "../lib/url"
 import type {
   Citation,
@@ -41,27 +44,27 @@ const SECTION_CONFIG: Partial<DeepSearchConfig> = {
 
 export async function runDeepResearch(
   topic: string,
-  deps: EngineDeps,
+  engine: EngineDeps,
   configOverride: Partial<DeepSearchConfig> = {},
   approvedOutline?: ResearchOutline
 ): Promise<DeepResearchResult> {
-  let tokens = 0
+  const budget = { used: 0, limit: configOverride.tokenBudget ?? DEFAULT_CONFIG.tokenBudget }
+  const deps: EngineDeps = { ...engine, ai: { ...engine.ai, reportBudget: budget } }
   reportEngineProgress(deps, 0.02, "progress.scoping")
   const emptyOutline: ResearchOutline = {
     title: topic,
     sections: [{ heading: topic, question: topic }],
   }
   if (deps.signal?.aborted)
-    return cancelledReport(topic, approvedOutline ?? emptyOutline, tokens, deps)
+    return cancelledReport(topic, approvedOutline ?? emptyOutline, budget.used, deps)
 
   let outline = approvedOutline
   if (!outline) {
     const landscape = await scout(topic, deps, configOverride.searchResultsPerQuery)
-    const planned = await architect(topic, landscape, deps, configOverride.locale)
-    outline = planned.outline
-    tokens += planned.tokens
+    if (deps.signal?.aborted) return cancelledReport(topic, emptyOutline, budget.used, deps)
+    outline = await architect(topic, landscape, deps, configOverride.locale)
   }
-  if (deps.signal?.aborted) return cancelledReport(topic, outline, tokens, deps)
+  if (deps.signal?.aborted) return cancelledReport(topic, outline, budget.used, deps)
 
   // Sections must not report their own progress — the outer loop owns the bar.
   // OMIT the key; setting it to `undefined` is what `exactOptionalPropertyTypes`
@@ -85,11 +88,7 @@ export async function runDeepResearch(
     ...(configOverride.locale !== undefined ? { locale: configOverride.locale } : {}),
   }
 
-  // Run-level token cap: when the caller supplies one (explicit config or a
-  // depth preset) it bounds the WHOLE report, not each section; otherwise the
-  // plan itself is the budget. `shouldStop` also freezes scheduling on abort.
-  const runCap = configOverride.tokenBudget ?? SECTION_TOKEN_BUDGET * outline.sections.length
-  const shouldStop = () => deps.signal?.aborted === true || tokens >= runCap
+  const shouldStop = () => deps.signal?.aborted === true || reportBudgetSpent(deps.ai)
 
   let done = 0
   const settled = await mapLimit(
@@ -97,7 +96,6 @@ export async function runDeepResearch(
     SECTION_CONCURRENCY,
     async (section): Promise<SectionResult> => {
       const result = await runDeepSearch(section.question, sectionDeps, sectionConfig)
-      tokens += result.usage.totalTokens
       done += 1
       reportEngineProgress(
         deps,
@@ -111,6 +109,7 @@ export async function runDeepResearch(
         answer: result.answer,
         citations: result.citations,
         gaveUp: result.gaveUp,
+        verification: result.verification,
         ...(result.aborted ? { aborted: true } : {}),
         steps: result.steps.length,
       }
@@ -120,7 +119,7 @@ export async function runDeepResearch(
   const sections = settled.filter((s): s is SectionResult => s !== undefined)
   // A cancelled section's stub answer must not reach the report; its citations
   // are kept below only if a real section happened to share the URL anyway.
-  const usable = sections.filter((s) => !s.aborted)
+  const usable = sections.filter((s) => !s.aborted && s.answer.trim())
 
   reportEngineProgress(deps, 0.95, "progress.weaving")
   const citations = dedupeCitations(usable.flatMap((s) => s.citations))
@@ -132,8 +131,8 @@ export async function runDeepResearch(
   // The coherence pass is another model call — skip it when the run was cut
   // short or the budget is already spent; the concatenated sections still make
   // a correct report, just less polished.
-  const skipCoherence = deps.signal?.aborted === true || tokens >= runCap
-  const { report, tokens: reportTokens } = await weave(
+  const skipCoherence = shouldStop() || usable.length === 0
+  const { report, assembly } = await weave(
     topic,
     outline,
     usable,
@@ -142,18 +141,20 @@ export async function runDeepResearch(
     configOverride.locale,
     skipCoherence
   )
-  tokens += reportTokens
 
-  reportEngineProgress(deps, 1, "progress.done")
+  reportEngineProgress(deps, 1, deps.signal?.aborted ? "progress.cancelled" : "progress.done")
   return {
     topic,
     title: outline.title,
     report,
+    assembly,
+    ...(deps.signal?.aborted ? { aborted: true } : {}),
     outline,
     sections,
     citations,
-    usage: { totalTokens: tokens },
+    usage: { totalTokens: budget.used },
     gaveUp:
+      assembly !== "merged" ||
       deps.signal?.aborted === true ||
       sections.length < outline.sections.length ||
       sections.some((s) => s.gaveUp || s.aborted),
@@ -164,18 +165,20 @@ export async function runDeepResearch(
  * Rewrite a section answer's `[n]` markers from its LOCAL citation list onto
  * the report's global source index. Section citations are contiguous 1..k
  * (the DeepSearch loop renumbers on the way out), so any marker within range
- * is a real citation; out-of-range brackets (years, footnotes) are left alone.
+ * is a citation. Literal brackets colliding with a different section’s source use parentheses.
  */
 export function renumberMarkers(
   answer: string,
   local: Citation[],
   globalIndex: Map<string, number>
 ): string {
+  const used = new Set(globalIndex.values())
   return answer.replace(/\[(\d+)\]/g, (match, digits: string) => {
-    const cited = local[Number(digits) - 1]
-    if (!cited) return match
-    const global = globalIndex.get(normalizeUrl(cited.url))
-    return global === undefined ? match : `[${global}]`
+    const n = Number(digits)
+    const cited = local[n - 1]
+    const global = cited && globalIndex.get(normalizeUrl(cited.url))
+    if (global !== undefined) return `[${global}]`
+    return used.has(n) ? `(${digits})` : match
   })
 }
 
@@ -184,6 +187,7 @@ async function scout(topic: string, deps: EngineDeps, searchWidth?: number): Pro
     const hits = await deps.search(topic, searchWidth ?? SCOUT_RESULTS)
     return hits.map((h) => `- ${h.title}: ${h.content.slice(0, 150)}`).join("\n")
   } catch (err) {
+    if (isFatalResearchError(err) || (err instanceof Error && err.name === "AbortError")) throw err
     deps.logger?.warn("scout search failed", err)
     return ""
   }
@@ -194,18 +198,23 @@ async function architect(
   landscape: string,
   deps: EngineDeps,
   locale?: string
-): Promise<{ outline: ResearchOutline; tokens: number }> {
+): Promise<ResearchOutline> {
   try {
     const res = await completeJson<{ title?: unknown; sections?: unknown }>(
       deps.ai,
       outlineMessages(topic, landscape, locale, await systemPromptFor("outline", deps.prompt)),
-      (t) => extractJson(t),
+      (t) => tryExtractJson<{ title?: unknown; sections?: unknown } | null>(t, null) ?? {},
       { temperature: 0.3, maxTokens: 900 }
     )
-    return { outline: normalizeOutline(topic, res.value), tokens: res.tokens }
+    return normalizeOutline(topic, res.value)
   } catch (err) {
+    if (
+      classifyResearchError(err) !== "FAILED" ||
+      (err instanceof Error && err.name === "AbortError")
+    )
+      throw err
     deps.logger?.warn("outline generation failed; using single-section fallback", err)
-    return { outline: { title: topic, sections: [{ heading: topic, question: topic }] }, tokens: 0 }
+    return { title: topic, sections: [{ heading: topic, question: topic }] }
   }
 }
 
@@ -216,7 +225,7 @@ export function normalizeOutline(
   const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : topic
   const sections = Array.isArray(raw.sections)
     ? raw.sections
-        .map((s) => s as Record<string, unknown>)
+        .filter((s): s is Record<string, unknown> => s !== null && typeof s === "object")
         .filter((s) => typeof s.question === "string" && (s.question as string).trim())
         .map((s) => ({
           heading:
@@ -237,13 +246,12 @@ async function weave(
   deps: EngineDeps,
   locale: string | undefined,
   skipCoherence: boolean
-): Promise<{ report: string; tokens: number }> {
+): Promise<Pick<DeepResearchResult, "report" | "assembly">> {
   const blocks = sections.map((s) => `## ${s.heading}\n${s.answer}`).join("\n\n")
-  let prose = ""
-  let tokens = 0
-  if (skipCoherence) {
-    prose = sections.length > 0 ? `# ${outline.title}\n\n${blocks}` : `# ${outline.title}`
-  } else {
+  if (!blocks) return { report: "", assembly: "skipped" }
+  let prose = `# ${outline.title}\n\n${blocks}`
+  let assembly: DeepResearchResult["assembly"] = skipCoherence ? "skipped" : "fallback"
+  if (!skipCoherence) {
     try {
       const res = await completeText(
         deps.ai,
@@ -259,16 +267,23 @@ async function weave(
           maxTokens: 4_000,
         }
       )
-      prose = res.text.trim()
-      tokens = res.tokens
+      const merged = stripSourcesTail(res.text).trim()
+      const markers = merged.matchAll(/\[(\d+)\]/g)
+      const valid = Array.from(markers).every(([, digits]) => {
+        const n = Number(digits)
+        return n >= 1 && n <= citations.length
+      })
+      if (hasAnswerBody(merged) && valid && !deps.signal?.aborted) {
+        prose = merged
+        assembly = "merged"
+      }
     } catch (err) {
       deps.logger?.warn("coherence pass failed; concatenating sections", err)
-      prose = `# ${outline.title}\n\n${blocks}`
     }
   }
   // Always append a deterministic, deduplicated Sources list so URLs are
   // correct regardless of how the model renumbered inline markers.
-  return { report: `${prose}\n\n${renderSourcesList(citations)}`.trim(), tokens }
+  return { report: `${prose}\n\n${renderSourcesList(citations)}`.trim(), assembly }
 }
 
 function cancelledReport(
@@ -284,6 +299,8 @@ function cancelledReport(
     report: `# ${outline.title}\n\n_${engineText(deps, "report.cancelledEmpty")}_`,
     outline,
     sections: [],
+    assembly: "skipped",
+    aborted: true,
     citations: [],
     usage: { totalTokens: tokens },
     gaveUp: true,

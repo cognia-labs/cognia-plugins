@@ -71,9 +71,10 @@ export async function handleResearchSlash(
       // the same gesture every other doc-producing plugin makes. A cancelled
       // run produced no real document, so there is nothing worth filing.
       const artifactId =
-        !commandContext?.signal?.aborted && report.sections.length > 0
+        !commandContext?.signal?.aborted && !report.aborted && report.report.trim()
           ? await persistReport(ctx, report, {
               ...(commandContext?.sessionId ? { sessionId: commandContext.sessionId } : {}),
+              signal: commandContext?.signal,
             })
           : undefined
       if (artifactId && !commandContext?.signal?.aborted) {
@@ -92,6 +93,10 @@ export async function handleResearchSlash(
           citations: report.citations,
           sections: report.sections.length,
           plannedSections: report.outline.sections.length,
+          assembly: report.assembly,
+          ...(report.aborted || (!artifactId && commandContext?.signal?.aborted)
+            ? { aborted: true }
+            : {}),
           gaveUp: report.gaveUp,
           tokens: report.usage.totalTokens,
           ...(artifactId ? { artifactId } : {}),
@@ -105,6 +110,7 @@ export async function handleResearchSlash(
       payload: {
         mode: "search",
         citations: result.citations,
+        verification: result.verification,
         gaveUp: result.gaveUp,
         ...(result.aborted ? { aborted: true } : {}),
         steps: result.steps.length,

@@ -55,11 +55,14 @@ function renderSources(citations: Citation[], t: ResearchTranslate): string {
 }
 
 function renderFooter(result: DeepSearchResult, t: ResearchTranslate): string {
-  const note = result.aborted
-    ? t("card.noteCancelled")
-    : result.gaveUp
-      ? t("card.noteBudget")
-      : t("card.noteChecked")
+  const messages = {
+    passed: "card.noteChecked",
+    rejected: "card.noteRejected",
+    unverified: "card.noteUnverified",
+    cancelled: "card.noteCancelled",
+    budget: "card.noteBudget",
+  } as const
+  const note = t(messages[result.verification])
   return `*${t("card.footer", {
     steps: result.steps.length,
     tokens: formatTokens(result.usage.totalTokens),
@@ -72,10 +75,17 @@ export function renderReportCard(result: DeepResearchResult, t: ResearchTranslat
   const ran = result.sections.length
   const planned = result.outline.sections.length
   const sections = ran < planned ? `${ran}/${planned}` : `${ran}`
-  const footer = t(result.gaveUp ? "report.footerPartial" : "report.footer", {
-    sections,
-    tokens: formatTokens(result.usage.totalTokens),
-  })
+  const footer = t(
+    result.assembly === "fallback"
+      ? "report.footerFallback"
+      : result.gaveUp
+        ? "report.footerPartial"
+        : "report.footer",
+    {
+      sections,
+      tokens: formatTokens(result.usage.totalTokens),
+    }
+  )
   return `${result.report.trim()}\n\n*${footer}*`
 }
 

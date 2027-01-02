@@ -1,16 +1,11 @@
-/**
- * Independent answer evaluation. Separated from generation because LLM
- * self-evaluation is unreliable; a dedicated criteria-driven pass is more
- * consistent. Fails OPEN (treats an unparseable verdict as a pass) so a flaky
- * evaluator can't wedge the loop — the budget/bad-attempt caps still bound it.
- */
 import type { AiBridge } from "../lib/ai"
 import { completeJson } from "../lib/ai"
-import { extractJson } from "../lib/json"
+import { tryExtractJson } from "../lib/json"
 import { evaluateMessages, systemPromptFor, type SystemPromptResolver } from "./prompts"
 
 export interface Evaluation {
   pass: boolean
+  unavailable?: true
   reasons: string[]
 }
 
@@ -30,22 +25,23 @@ export async function evaluateAnswer(
 ): Promise<{ evaluation: Evaluation; tokens: number }> {
   const instruction = await systemPromptFor("evaluate", prompt)
   try {
-    const res = await completeJson<RawEvaluation>(
+    const res = await completeJson(
       ai,
       evaluateMessages(question, answer, evidence, locale, instruction),
-      (t) => extractJson<RawEvaluation>(t),
+      (t) => tryExtractJson<RawEvaluation | undefined>(t, undefined),
       { temperature: 0, maxTokens: 400 }
     )
-    return { evaluation: normalizeEvaluation(res.value), tokens: res.tokens }
+    const evaluation =
+      typeof res.value?.pass === "boolean" ? normalizeEvaluation(res.value) : unavailable()
+    return { evaluation, tokens: res.tokens }
   } catch (err) {
-    // Fail-open covers a flaky evaluator, not a cancellation: an aborted run
-    // must not accept an answer just because the eval stream was cut short.
     if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) throw err
-    return {
-      evaluation: { pass: true, reasons: ["evaluator unavailable — accepted by default"] },
-      tokens: 0,
-    }
+    return { evaluation: unavailable(), tokens: 0 }
   }
+}
+
+function unavailable(): Evaluation {
+  return { pass: false, unavailable: true, reasons: ["evaluator unavailable"] }
 }
 
 export function normalizeEvaluation(raw: RawEvaluation): Evaluation {

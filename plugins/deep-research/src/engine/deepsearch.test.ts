@@ -171,3 +171,103 @@ describe("runDeepSearch", () => {
     await expect(runDeepSearch("q", d, { maxSteps: 5 })).rejects.toBe(noProvider)
   })
 })
+
+describe("answer verification", () => {
+  const decisions = [
+    '{"action":"search","queries":["topic"]}',
+    '{"action":"read"}',
+    '{"action":"answer"}',
+  ]
+  it.each([
+    ["B [2].", "B [1]."],
+    ["B [2], then A [1].", "B [1], then A [2]."],
+  ])("evaluates %s against the original evidence numbers", async (answer, rendered) => {
+    const d = deps({ decisions, answer })
+    d.search = async () => [hit("https://a.com"), hit("https://b.com")]
+    d.ai.embed = async (texts) => texts.map((_, i) => [Number(!i), i])
+    const chat = d.ai.chat
+    let judged = ""
+    d.ai.chat = (messages, options) => {
+      if (messages[0].content.includes("answer evaluator")) judged = messages[1].content
+      return chat(messages, options)
+    }
+    const result = await runDeepSearch("q", d)
+    expect(judged).toContain(answer)
+    expect(judged).toMatch(/\[1\].*a\.com/)
+    expect(judged).toMatch(/\[2\].*b\.com/)
+    expect(result.answer).toBe(rendered)
+    expect(result.citations[0].url).toBe("https://b.com")
+    expect(result.verification).toBe("passed")
+  })
+
+  it.each(["   ", "## 参考资料\n1. https://a.com", "[Source](https://a.com)"])(
+    "does not evaluate an empty draft %j",
+    async (answer) => {
+      const d = deps({ decisions, answer })
+      const chat = jest.fn(d.ai.chat)
+      const result = await runDeepSearch("q", { ...d, ai: { ...d.ai, chat } })
+      expect(result).toMatchObject({ answer: "", gaveUp: true, verification: "rejected" })
+      expect(
+        chat.mock.calls.some(([messages]) => messages[0].content.includes("answer evaluator"))
+      ).toBe(false)
+    }
+  )
+
+  it("counts usage reported before an evaluator stream fails", async () => {
+    const d = deps({ decisions })
+    const chat = d.ai.chat
+    d.ai.chat = async function* (messages, options) {
+      yield* chat(messages, options)
+      if (messages[0].content.includes("answer evaluator")) throw new Error("interrupted")
+    }
+    expect(await runDeepSearch("q", d)).toMatchObject({
+      verification: "unverified",
+      usage: { totalTokens: 25 },
+    })
+  })
+
+  it.each([1, 10])("stops after cancellation in the draft at maxSteps=%d", async (maxSteps) => {
+    const ac = new AbortController()
+    const d = deps({ decisions }, { signal: ac.signal })
+    const chat = d.ai.chat
+    const calls: string[] = []
+    d.ai.chat = async function* (messages, options) {
+      calls.push(messages[0].content)
+      yield* chat(messages, options)
+      if (messages[0].content.includes("research analyst")) ac.abort()
+    }
+    const result = await runDeepSearch("q", d, { maxSteps })
+    expect(result).toMatchObject({ verification: "cancelled", aborted: true })
+    expect(calls.some((call) => call.includes("answer evaluator"))).toBe(false)
+  })
+
+  it("preserves the draft without claiming verification if the evaluator JSON fails", async () => {
+    const result = await runDeepSearch("q", deps({ decisions, evaluations: ["oops"] }))
+    expect(result).toMatchObject({
+      verification: "unverified",
+      gaveUp: true,
+      usage: { totalTokens: 25 },
+    })
+    expect(result.steps.at(-1)?.detail).not.toBe("accepted")
+    expect(result.answer).toContain("Final answer")
+  })
+
+  it("distinguishes a rejected answer from unavailable evaluation", async () => {
+    const result = await runDeepSearch("q", deps({ decisions, evaluations: ['{"pass":false}'] }), {
+      maxBadAttempts: 1,
+    })
+    expect(result).toMatchObject({ verification: "rejected", gaveUp: true })
+  })
+
+  it("charges a malformed controller response before deciding whether to continue", async () => {
+    const d = deps({ decisions: ["broken"] })
+    const chat = jest.fn(d.ai.chat)
+    const result = await runDeepSearch(
+      "q",
+      { ...d, ai: { ...d.ai, chat } },
+      { tokenBudget: 5, maxSteps: 8 }
+    )
+    expect(chat.mock.calls.length).toBeLessThanOrEqual(2)
+    expect(result.usage.totalTokens).toBe(chat.mock.calls.length * 5)
+  })
+})

@@ -267,7 +267,7 @@ describe("runResearchTool", () => {
     } as unknown as PluginToolContext
     await runResearchTool(ctx(), { query: "q" }, toolCtx)
     expect(mockBuild).toHaveBeenCalledWith(expect.anything(), {
-      reportProgress: toolCtx.reportProgress,
+      reportProgress: expect.any(Function),
       signal: toolCtx.signal,
       sessionId: "s-7",
       messageId: "m-7",
@@ -351,4 +351,58 @@ it("does not broaden an empty or malformed source scope into a web-wide report",
   expect(
     await runResearchTool(ctx(), { query: "topic", questions: [""], mode: "report" })
   ).toMatchObject({ ok: false })
+})
+
+it("reports progress on the 0–100 tool scale", async () => {
+  const reportProgress = jest.fn()
+  mockBuild.mockImplementation((_ctx, options) => ({ ...reportDeps(), ...options }))
+  await runResearchTool(ctx(), { query: "topic", mode: "report", questions: ["a", "b", "c"] }, {
+    config: {},
+    reportProgress,
+  } as PluginToolContext)
+  const values = reportProgress.mock.calls.map(([value]) => Math.round(value))
+  expect(values).toEqual([2, 37, 63, 90, 95, 100])
+})
+
+it("returns cancelled status for a report stopped during its initial search", async () => {
+  const controller = new AbortController()
+  const d = reportDeps()
+  d.search = async () => {
+    controller.abort()
+    return []
+  }
+  d.signal = controller.signal
+  mockBuild.mockReturnValue(d)
+  const context = ctx()
+  await expect(
+    runResearchTool(context, { query: "topic", mode: "report" }, {
+      config: {},
+      signal: controller.signal,
+    } as PluginToolContext)
+  ).resolves.toMatchObject({ ok: false, aborted: true })
+  expect(context.artifact.createArtifact).not.toHaveBeenCalled()
+})
+
+it("reports cancellation while the host resolves ownership without opening a report", async () => {
+  const controller = new AbortController()
+  mockBuild.mockReturnValue(reportDeps())
+  const context = ctx()
+  jest.mocked(context.artifact.createArtifact).mockImplementation(async (options) => {
+    await Promise.resolve()
+    controller.abort()
+    ;(options as { signal?: AbortSignal }).signal?.throwIfAborted()
+    return "unexpected"
+  })
+  await expect(
+    runResearchTool(context, { query: "topic", mode: "report" }, {
+      sessionId: "chat",
+      config: {},
+      signal: controller.signal,
+    } as PluginToolContext)
+  ).resolves.toMatchObject({ ok: false, aborted: true })
+  expect(context.artifact.createArtifact).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId: "chat", signal: controller.signal })
+  )
+  expect(context.artifact.openArtifact).not.toHaveBeenCalled()
+  expect(context.logger.warn).not.toHaveBeenCalled()
 })

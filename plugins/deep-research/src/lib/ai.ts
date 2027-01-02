@@ -38,7 +38,15 @@ export interface AiCallContext {
   signal?: AbortSignal
 }
 
+export class ReportBudgetSpent extends Error {}
+
+export function reportBudgetSpent(ai: AiBridge): boolean {
+  return ai.reportBudget !== undefined && ai.reportBudget.used >= ai.reportBudget.limit
+}
+
 export interface AiBridge {
+  onUsage?: (tokens: number) => void
+  reportBudget?: { used: number; limit: number }
   chat: (messages: AiMessage[], options?: AiOptions & AiCallContext) => AsyncIterable<AiChunk>
   embed: (texts: string[], options?: AiCallContext) => Promise<number[][]>
 }
@@ -64,17 +72,23 @@ export async function completeText(
   let summedCompletion = 0
   let lastPrompt = 0
 
-  for await (const chunk of ai.chat(messages, options)) {
-    if (chunk.content) text += chunk.content
-    const u = chunk.usage
-    if (u) {
-      if (typeof u.totalTokens === "number") maxTotal = Math.max(maxTotal, u.totalTokens)
-      if (typeof u.completionTokens === "number") summedCompletion += u.completionTokens
-      if (typeof u.promptTokens === "number") lastPrompt = u.promptTokens
+  if (reportBudgetSpent(ai)) throw new ReportBudgetSpent()
+  let tokens = 0
+  try {
+    for await (const chunk of ai.chat(messages, options)) {
+      if (chunk.content) text += chunk.content
+      const u = chunk.usage
+      if (u) {
+        if (typeof u.totalTokens === "number") maxTotal = Math.max(maxTotal, u.totalTokens)
+        if (typeof u.completionTokens === "number") summedCompletion += u.completionTokens
+        if (typeof u.promptTokens === "number") lastPrompt = u.promptTokens
+      }
     }
+  } finally {
+    tokens = maxTotal > 0 ? maxTotal : lastPrompt + summedCompletion
+    if (ai.reportBudget) ai.reportBudget.used += tokens
+    ai.onUsage?.(tokens)
   }
-
-  const tokens = maxTotal > 0 ? maxTotal : lastPrompt + summedCompletion
   return { text, tokens }
 }
 

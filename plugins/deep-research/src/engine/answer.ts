@@ -22,7 +22,7 @@ export async function draftAnswer(
   ai: AiBridge,
   beast: boolean,
   prompt?: SystemPromptResolver
-): Promise<{ answer: string; citations: Citation[]; tokens: number }> {
+): Promise<{ answer: string; evidenceAnswer: string; citations: Citation[]; tokens: number }> {
   const evidence = renderEvidence(state)
   const [instruction, budgetInstruction] = await Promise.all([
     systemPromptFor("draft-answer", prompt),
@@ -40,8 +40,9 @@ export async function draftAnswer(
     ),
     { temperature: 0.3, maxTokens: 2_000 }
   )
-  const { answer, citations } = alignCitations(stripSourcesTail(text), state)
-  return { answer, citations, tokens }
+  const evidenceAnswer = stripSourcesTail(text)
+  const { answer, citations } = alignCitations(evidenceAnswer, state)
+  return { answer, citations, evidenceAnswer, tokens }
 }
 
 /**
@@ -93,10 +94,34 @@ export function alignCitations(
  * anyway, and for section answers flowing into the report weave.
  */
 export function stripSourcesTail(text: string): string {
-  return text
-    .replace(
-      /\n+(?:#{1,6}\s+|\*\*)?sources:?[^\n]*(?:\*\*)?\s*\n(?:\s*(?:[-*+]|\d+[.)]|\[\d+\]|https?:\/\/)[^\n]*\n?)+\s*$/i,
-      "\n"
+  const lines = text.trimEnd().split("\n")
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    if (
+      /^(?:#{1,6}\s+|\*\*)?(?:sources|references|bibliography|参考资料|参考文献|资料来源|来源)(?:\*\*)?[:：]?(?:\*\*)?$/i.test(
+        line
+      )
     )
-    .trimEnd()
+      return lines.slice(0, i).join("\n").trimEnd()
+    if (
+      line &&
+      !/^(?:[-*+]\s|\d+[.)]\s|\[\d+\]|\[[^\]]+\]\(\s*https?:\/\/|<?https?:\/\/)/i.test(line)
+    )
+      break
+  }
+  return lines.join("\n")
+}
+
+export function hasAnswerBody(text: string): boolean {
+  return text.split("\n").some((raw) => {
+    const line = raw.trim()
+    if (/^#{1,6}(?:\s|$)/.test(line)) return false
+    const prose = line
+      .replace(/^\d+[.)]\s+/, "")
+      .replace(
+        /!?\[[^\]]*\]\(\s*https?:\/\/[^\s)]+(?:\s+"[^"]*")?\s*\)|<?https?:\/\/\S+|\[\d+\]/gi,
+        ""
+      )
+    return /[\p{L}\p{N}]/u.test(prose)
+  })
 }

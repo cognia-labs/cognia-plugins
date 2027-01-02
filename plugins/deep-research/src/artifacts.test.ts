@@ -4,11 +4,22 @@ import { persistReport } from "./artifacts"
 import type { DeepResearchResult } from "./types"
 
 const report: DeepResearchResult = {
+  assembly: "merged",
   topic: "topic",
   title: "The Report",
   report: "# The Report\n\nBody with several words.\n\n## Sources\n1. [A](https://a.test)",
   outline: { title: "The Report", sections: [{ heading: "H", question: "Q" }] },
-  sections: [{ heading: "H", question: "Q", answer: "A", citations: [], gaveUp: false, steps: 3 }],
+  sections: [
+    {
+      heading: "H",
+      question: "Q",
+      answer: "A",
+      citations: [],
+      verification: "passed",
+      gaveUp: false,
+      steps: 3,
+    },
+  ],
   citations: [{ url: "https://a.test", title: "A" }],
   usage: { totalTokens: 100 },
   gaveUp: false,
@@ -69,4 +80,14 @@ describe("persistReport", () => {
     expect(arg).not.toHaveProperty("sessionId")
     expect(arg).not.toHaveProperty("messageId")
   })
+})
+
+it("skips the host write for an already cancelled report", async () => {
+  const createArtifact = jest.fn(async () => "unexpected")
+  const c = ctx({ createArtifact })
+  const controller = new AbortController()
+  controller.abort()
+  await expect(persistReport(c, report, { signal: controller.signal })).resolves.toBeUndefined()
+  expect(createArtifact).not.toHaveBeenCalled()
+  expect(c.logger.warn).not.toHaveBeenCalled()
 })

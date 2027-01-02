@@ -78,13 +78,16 @@ export interface ResearchStep {
   detail: string
 }
 
+export type Verification = "passed" | "unverified" | "rejected" | "cancelled" | "budget"
+
 export interface DeepSearchResult {
+  verification: Verification
   answer: string
   citations: Citation[]
   knowledge: KnowledgeItem[]
   steps: ResearchStep[]
   usage: { totalTokens: number }
-  /** True when the answer was forced out by budget/step limits, not by passing evaluation. */
+  /** True unless the independent evidence check passed. */
   gaveUp: boolean
   /** True when the run was cancelled; `answer` holds the partial findings, not a draft. */
   aborted?: boolean
@@ -103,6 +106,7 @@ export interface ResearchOutline {
 }
 
 export interface SectionResult {
+  verification: Verification
   heading: string
   question: string
   answer: string
@@ -115,6 +119,8 @@ export interface SectionResult {
 }
 
 export interface DeepResearchResult {
+  assembly: "merged" | "fallback" | "skipped"
+  aborted?: boolean
   topic: string
   title: string
   /** Final coherent markdown report. */

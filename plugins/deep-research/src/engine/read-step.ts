@@ -18,7 +18,9 @@ export async function runReadStep(
   deps: EngineDeps,
   readTopK: number
 ): Promise<{ added: KnowledgeItem[]; tokens: number }> {
-  const targets = chooseTargets(urls, state, readTopK)
+  const room = MAX_KNOWLEDGE - state.knowledge.length
+  if (room <= 0) return { added: [], tokens: 0 }
+  const targets = chooseTargets(urls, state, Math.min(room, readTopK))
   // Attribute to the gap the last search actually chased, not whatever sits at
   // the head of the still-open queue.
   const question = state.activeGap ?? state.question
@@ -57,13 +59,8 @@ export async function runReadStep(
   }
 
   const added = await dropDuplicates(readItems, state, deps)
-  const room = Math.max(0, MAX_KNOWLEDGE - state.knowledge.length)
-  const kept = added.slice(0, room)
-  if (kept.length < added.length) {
-    deps.logger?.warn(`knowledge store full — dropped ${added.length - kept.length} item(s)`)
-  }
-  state.knowledge.push(...kept)
-  return { added: kept, tokens: 0 }
+  state.knowledge.push(...added)
+  return { added, tokens: 0 }
 }
 
 /** Resolve the candidate hits to read: requested URLs first, else top of pool. */
@@ -90,19 +87,27 @@ async function dropDuplicates(
   deps: EngineDeps
 ): Promise<KnowledgeItem[]> {
   if (items.length === 0) return []
-  const existing = state.knowledge.map((k) => k.content.slice(0, 500))
-  const incoming = items.map((k) => k.content.slice(0, 500))
+  const cache = state.knowledgeVectors
+  const missing = state.knowledge.filter((item) => !cache.has(item))
   try {
-    const vectors = await deps.ai.embed([...existing, ...incoming])
-    const keptVecs = vectors.slice(0, existing.length)
-    const newVecs = vectors.slice(existing.length)
+    const vectors = await deps.ai.embed(
+      [...missing, ...items].map((item) => item.content.slice(0, 500))
+    )
+    missing.forEach((item, i) => {
+      if (vectors[i]) cache.set(item, vectors[i])
+    })
+    const keptVecs = Array.from(cache.values())
+    const newVecs = vectors.slice(missing.length)
     const kept: KnowledgeItem[] = []
     items.forEach((item, i) => {
       const v = newVecs[i] ?? []
       const dup = keptVecs.some((kv) => cosineSimilarity(v, kv) >= DUP_THRESHOLD)
       if (!dup) {
         kept.push(item)
-        keptVecs.push(v)
+        if (v.length) {
+          cache.set(item, v)
+          keptVecs.push(v)
+        }
       }
     })
     return kept

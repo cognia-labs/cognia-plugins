@@ -11,8 +11,9 @@ import { unwrapUntrustedContent } from "@cognia/plugin-sdk"
 
 import type { DeepSearchConfig, DeepSearchResult, EngineDeps, EngineMessageKey } from "../types"
 import { DEFAULT_CONFIG } from "../types"
+import { reportBudgetSpent, ReportBudgetSpent } from "../lib/ai"
 import { decideNextAction, type ActionDecision } from "./actions"
-import { draftAnswer } from "./answer"
+import { draftAnswer, hasAnswerBody } from "./answer"
 import { engineText, reportEngineProgress } from "./progress"
 import { beastReason, shouldForceAnswer } from "./budget"
 import { evaluateAnswer } from "./evaluate"
@@ -36,17 +37,36 @@ export async function runDeepSearch(
   const state = initState(question, config)
   reportEngineProgress(deps, 0, "progress.planning")
 
+  try {
+    const ai = {
+      ...deps.ai,
+      onUsage(tokens: number) {
+        state.tokensUsed += tokens
+      },
+    }
+    return await searchLoop(state, { ...deps, ai })
+  } catch (err) {
+    if (deps.signal?.aborted) return abortResult(state, deps)
+    if (!(err instanceof ReportBudgetSpent)) throw err
+    return emptyResult(state, "budget")
+  }
+}
+
+async function searchLoop(state: ResearchState, deps: EngineDeps): Promise<DeepSearchResult> {
+  const { config } = state
   while (true) {
     if (deps.signal?.aborted) {
       return abortResult(state, deps)
     }
+    if (reportBudgetSpent(deps.ai)) return emptyResult(state, "budget")
     state.step += 1
     if (shouldForceAnswer(state)) {
       return finalize(state, deps, beastReason(state))
     }
 
-    const { decision, tokens } = await decideNextAction(state, deps.ai, deps.signal, deps.prompt)
-    state.tokensUsed += tokens
+    const { decision } = await decideNextAction(state, deps.ai, deps.signal, deps.prompt)
+    if (deps.signal?.aborted) return abortResult(state, deps)
+    if (reportBudgetSpent(deps.ai)) return emptyResult(state, "budget")
     const step = describe(decision)
     reportEngineProgress(deps, progress(state), step.key, step.params)
 
@@ -81,21 +101,27 @@ export async function runDeepSearch(
 
 /** Draft + evaluate an answer. Returns the result on pass; bumps bad-attempt state on fail. */
 async function tryAnswer(state: ResearchState, deps: EngineDeps): Promise<DeepSearchResult | null> {
-  const { answer, citations, tokens } = await draftAnswer(state, deps.ai, false, deps.prompt)
-  state.tokensUsed += tokens
-  const { evaluation, tokens: evalTokens } = await evaluateAnswer(
+  const { answer, evidenceAnswer, citations } = await draftAnswer(
+    state,
+    deps.ai,
+    false,
+    deps.prompt
+  )
+  if (deps.signal?.aborted) return abortResult(state, deps)
+  if (!hasAnswerBody(answer)) return emptyResult(state, "rejected")
+  const { evaluation } = await evaluateAnswer(
     state.question,
-    answer,
+    evidenceAnswer,
     renderEvidence(state),
     deps.ai,
     state.config.locale,
     deps.signal,
     deps.prompt
   )
-  state.tokensUsed += evalTokens
 
-  if (evaluation.pass) {
-    recordStep(state, "answer", "accepted")
+  if (deps.signal?.aborted) return abortResult(state, deps)
+  if (evaluation.pass || evaluation.unavailable) {
+    recordStep(state, "answer", evaluation.pass ? "accepted" : "unverified")
     reportEngineProgress(deps, 1, "progress.done")
     return {
       answer,
@@ -103,7 +129,8 @@ async function tryAnswer(state: ResearchState, deps: EngineDeps): Promise<DeepSe
       knowledge: state.knowledge,
       steps: state.steps,
       usage: { totalTokens: state.tokensUsed },
-      gaveUp: false,
+      gaveUp: !evaluation.pass,
+      verification: evaluation.pass ? "passed" : "unverified",
     }
   }
 
@@ -138,6 +165,24 @@ function abortResult(state: ResearchState, deps: EngineDeps): DeepSearchResult {
     usage: { totalTokens: state.tokensUsed },
     gaveUp: true,
     aborted: true,
+    verification: "cancelled",
+  }
+}
+
+function emptyResult(state: ResearchState, verification: "budget" | "rejected"): DeepSearchResult {
+  recordStep(
+    state,
+    "answer",
+    verification === "budget" ? "report budget exhausted before drafting" : "empty draft"
+  )
+  return {
+    answer: "",
+    citations: [],
+    knowledge: state.knowledge,
+    steps: state.steps,
+    usage: { totalTokens: state.tokensUsed },
+    gaveUp: true,
+    verification,
   }
 }
 
@@ -147,8 +192,9 @@ async function finalize(
   deps: EngineDeps,
   reason: string
 ): Promise<DeepSearchResult> {
-  const { answer, citations, tokens } = await draftAnswer(state, deps.ai, true, deps.prompt)
-  state.tokensUsed += tokens
+  const { answer, citations } = await draftAnswer(state, deps.ai, true, deps.prompt)
+  if (deps.signal?.aborted) return abortResult(state, deps)
+  if (!hasAnswerBody(answer)) return emptyResult(state, "rejected")
   recordStep(state, "answer", `forced (${reason})`)
   reportEngineProgress(deps, 1, "progress.done")
   return {
@@ -158,6 +204,7 @@ async function finalize(
     steps: state.steps,
     usage: { totalTokens: state.tokensUsed },
     gaveUp: true,
+    verification: state.badAttempts ? "rejected" : "budget",
   }
 }
 

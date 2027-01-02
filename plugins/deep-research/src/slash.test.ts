@@ -14,7 +14,9 @@ function hit(url: string): SearchHit {
   return { url, title: `T ${url}`, content: "snippet", score: 1 }
 }
 
-function okDeps(): EngineDeps {
+const passingVerdict = '{"pass":true,"reasons":[]}'
+
+function okDeps(verdict = passingVerdict): EngineDeps {
   const decisions = [
     '{"action":"search","queries":["q"]}',
     '{"action":"read","urls":["https://a.com"]}',
@@ -28,7 +30,7 @@ function okDeps(): EngineDeps {
       if (sys.includes("controller of an iterative"))
         text = decisions[Math.min(d++, decisions.length - 1)]
       else if (sys.includes("research analyst")) text = "Cited answer [1]."
-      else if (sys.includes("answer evaluator")) text = '{"pass":true,"reasons":[]}'
+      else if (sys.includes("answer evaluator")) text = verdict
       yield { content: text }
     },
     embed: async (t) => t.map((_, i) => [i + 1, 0]),
@@ -89,6 +91,7 @@ describe("handleResearchSlash", () => {
     mockBuild.mockImplementation((_ctx, options) => ({ ...okDeps(), ...options }))
     await handleResearchSlash(ctx(), "question", { reportProgress })
     expect(reportProgress).toHaveBeenCalledWith(expect.any(Number), expect.any(String))
+    expect(reportProgress.mock.calls.at(-1)?.[0]).toBe(1)
   })
 
   it("returns usage for an empty query", async () => {
@@ -162,7 +165,7 @@ describe("handleResearchSlash", () => {
                 ? '{"action":"search","queries":["q"]}'
                 : '{"action":"answer"}'
         } else if (sys.includes("research analyst")) text = "Answer [1]."
-        else if (sys.includes("answer evaluator")) text = '{"pass":true,"reasons":[]}'
+        else if (sys.includes("answer evaluator")) text = passingVerdict
         yield { content: text }
       },
       embed: async (t) => t.map((_, i) => [i + 1, 0]),
@@ -175,6 +178,12 @@ describe("handleResearchSlash", () => {
     const res = await handleResearchSlash(ctx(), "report the big topic")
     expect(res.message).toContain("deep research report")
     expect(res.message).toContain("Sources")
+    expect(res.payload).toMatchObject({
+      mode: "report",
+      sections: 1,
+      assembly: "merged",
+      gaveUp: false,
+    })
   })
 
   it("files the report as an artifact and opens it — the user asked for a document", async () => {
@@ -291,4 +300,35 @@ it("does not open an artifact if cancelled while saving it", async () => {
   await handleResearchSlash(context, "report topic", { signal: controller.signal })
   expect(context.artifact.createArtifact).toHaveBeenCalled()
   expect(context.artifact.openArtifact).not.toHaveBeenCalled()
+})
+
+it("shows an unverified card and payload on a malformed evaluator response", async () => {
+  mockBuild.mockReturnValue(okDeps("oops"))
+  const result = await handleResearchSlash(ctx(), "question")
+  expect(result.message).toContain("unverified")
+  expect(result.message).not.toContain("evidence-checked")
+  expect(result.payload).toMatchObject({ verification: "unverified", gaveUp: true })
+})
+
+it("reports cancellation while the host resolves ownership without opening a report", async () => {
+  const controller = new AbortController()
+  mockBuild.mockReturnValue(okDeps())
+  const context = ctx()
+  jest.mocked(context.artifact.createArtifact).mockImplementation(async (options) => {
+    await Promise.resolve()
+    controller.abort()
+    ;(options as { signal?: AbortSignal }).signal?.throwIfAborted()
+    return "unexpected"
+  })
+  const result = await handleResearchSlash(context, "report topic", {
+    sessionId: "chat",
+    signal: controller.signal,
+  })
+  expect(result.payload).toMatchObject({ aborted: true })
+  expect(result.payload).not.toHaveProperty("artifactId")
+  expect(context.artifact.createArtifact).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionId: "chat", signal: controller.signal })
+  )
+  expect(context.artifact.openArtifact).not.toHaveBeenCalled()
+  expect(context.logger.warn).not.toHaveBeenCalled()
 })
