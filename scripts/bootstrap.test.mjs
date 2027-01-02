@@ -280,6 +280,33 @@ test("accepts an install that resolves the kit's toolchain and every exact versi
   }
 })
 
+test("an enclosing checkout cannot supply missing toolchain or SDK dependencies", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-parent-"))
+  t.after(() => rm(scratch, { recursive: true, force: true }))
+  const { repo } = await makeInstall(scratch, {
+    toolchain: { esbuild: "0.28.2" },
+    sdkDependencies: { dexie: "4.4.7" },
+    rootPackages: {},
+    sdkResolves: {},
+  })
+  for (const [name, version] of Object.entries({ esbuild: "0.28.2", dexie: "4.4.7" })) {
+    const directory = join(scratch, "node_modules", name)
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, "package.json"), JSON.stringify({ name, version }))
+  }
+  assert.throws(
+    () => assertKitDependencies({ root: repo }),
+    (error) => {
+      assert.match(error.message, /esbuild is not installed; the kit was built with 0\.28\.2/)
+      assert.match(
+        error.message,
+        /@cognia\/plugin-sdk declares dexie 4\.4\.7; it resolves nothing here/
+      )
+      return true
+    }
+  )
+})
+
 test("refuses Tailwind, esbuild or an SDK dependency resolved to another version than the kit's", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "cognia-plugins-kit-deps-drift-"))
   try {

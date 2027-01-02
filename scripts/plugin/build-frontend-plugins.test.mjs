@@ -456,6 +456,48 @@ export default { manifest: ${JSON.stringify(manifest)}, activate() {} }`
   assert.deepEqual(chunks(linked), chunks(direct))
 })
 
+test("lazy chunk paths are independent of linked dependencies and plugin source roots", async (t) => {
+  const base = await mkdtemp(path.join(tmpdir(), "plugin-chunk-origin-"))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const root = path.join(base, "direct")
+  const modules = path.join(root, "node_modules")
+  await mkdir(path.join(modules, "test-lib"), { recursive: true })
+  await writeFile(path.join(modules, "test-lib/index.js"), "export const value = 42")
+  const manifest = { id: "chunks", version: "1.0.0", type: "frontend", main: "src/index.ts" }
+  async function compile(toolchain, source = toolchain) {
+    const pluginsRoot = path.join(source, "plugins")
+    const owner = path.join(pluginsRoot, manifest.id)
+    await mkdir(path.join(owner, "src"), { recursive: true })
+    await writeFile(path.join(owner, "plugin.json"), JSON.stringify(manifest))
+    await writeFile(path.join(owner, "src/local.ts"), "export const value = 17")
+    await writeFile(
+      path.join(owner, manifest.main),
+      'export const local = () => import("./local"); export const dep = () => import("test-lib")'
+    )
+    const result = await buildFrontendPlugin({
+      root: toolchain,
+      directory: manifest.id,
+      pluginsRoot,
+      moduleManifest: manifest,
+    })
+    return result.files
+  }
+  const expected = await compile(root)
+  assert.equal([...expected.keys()].filter((name) => name.startsWith("dist/chunks/")).length, 2)
+  const linked = path.join(base, "linked")
+  await mkdir(linked)
+  await symlink(modules, path.join(linked, "node_modules"), "junction")
+  assert.deepEqual(await compile(linked), expected)
+  assert.deepEqual(await compile(linked, root), expected)
+  const independent = path.join(base, "tools", "build")
+  await mkdir(path.join(independent, "node_modules/test-lib"), { recursive: true })
+  await writeFile(
+    path.join(independent, "node_modules/test-lib/index.js"),
+    "export const value = 99"
+  )
+  assert.deepEqual(await compile(independent, root), expected)
+})
+
 test("splits plugin-authored dynamic imports into dedicated dist/chunks/*.cjs bundles", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "standalone-lazy-chunks-"))
   t.after(() => rm(root, { recursive: true, force: true }))

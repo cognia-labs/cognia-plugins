@@ -19,7 +19,6 @@ import { execFileSync } from "node:child_process"
 import { build } from "esbuild"
 import { createPluginCompilerContract } from "../build/plugin-compiler-contract.mjs"
 import { compilePluginUtilityCss, createPluginStyleContract } from "./plugin-styles.mjs"
-import { register } from "tsx/cjs/api"
 import JSZip from "jszip"
 import {
   writeIfChanged,
@@ -30,7 +29,6 @@ import {
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 export const NODE_RUNTIME_SOURCE_MAX_BYTES = 1024 * 1024
-register()
 const authoringPreparations = new Map()
 
 async function prepareAuthoringHelpers(root) {
@@ -259,10 +257,8 @@ export async function buildFrontendPlugin({
     throw new Error("A valid plugin compiler contract is required")
   root = path.resolve(root)
   await prepareAuthoringHelpers(root)
-  const pluginRoot = path.join(
-    path.resolve(pluginsRoot ?? path.join(root, "plugins")),
-    relativePath(directory)
-  )
+  const sourcePlugins = path.resolve(pluginsRoot ?? path.join(root, "plugins"))
+  const pluginRoot = path.join(sourcePlugins, relativePath(directory))
   const base = JSON.parse(await readFile(path.join(pluginRoot, "plugin.json"), "utf8"))
   validateIdentity(base)
   const source = await sourceEntry(pluginRoot, base)
@@ -570,7 +566,10 @@ export async function buildFrontendPlugin({
   // (`/private/var/...` for a `/var/...` temp root on macOS), so the plugin and
   // repository roots are compared and hashed in that same form.
   const realPluginRoot = await realpath(pluginRoot)
-  const realRepositoryRoot = await realpath(root)
+  const sourceRoot = path.dirname(await realpath(sourcePlugins))
+  const chunkRoots = [[realPluginRoot, path.join("plugins", directory)]]
+  const modules = path.join(sourceRoot, "node_modules")
+  if (await exists(modules)) chunkRoots.push([await realpath(modules), "node_modules"])
   const splitDynamicImportsPlugin = {
     name: "split-plugin-dynamic-imports",
     setup(api) {
@@ -606,12 +605,12 @@ export async function buildFrontendPlugin({
             .replace(/[^a-zA-Z0-9._-]+/g, "-")
             .replace(/^[.-]+|[.-]+$/g, "")
             .slice(0, 48) || "chunk"
+        const target = await realpath(resolved.path)
+        const [base, prefix] = chunkRoots.find(([dir]) =>
+          target.startsWith(`${dir}${path.sep}`)
+        ) ?? [sourceRoot, ""]
         const keyHash = createHash("sha256")
-          .update(
-            path
-              .relative(realRepositoryRoot, await realpath(resolved.path))
-              .replaceAll(path.sep, "/")
-          )
+          .update(path.join(prefix, path.relative(base, target)).replaceAll(path.sep, "/"))
           .digest("hex")
           .slice(0, 10)
         const chunkOut = `dist/chunks/${safeName}.${keyHash}.cjs`

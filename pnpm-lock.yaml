@@ -51,6 +51,7 @@ pnpmfileChecksum: sha256-UUWvG1jUDl4gFQiTS4YWl7AunL+FYZZITaeE5TwvcdI=
 patchedDependencies:
   '@novnc/novnc@1.6.0': 8015cc468f52553b07ef37b37403f0101707caec8a5103526815662a905391c7
   '@sinonjs/fake-timers@15.4.0': 989a2bbf216c35c0a239565777e46732670f0ee40c085e03622285b8f541e78e
+  saxes@6.0.0: 305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569
 
 importers:
 
@@ -155,12 +156,12 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0(patch_hash=305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569)
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
-      tsx:
-        specifier: 4.23.15
-        version: 4.23.15
       typescript:
         specifier: npm:@typescript/typescript6@6.0.2
         version: '@typescript/typescript6@6.0.2'
@@ -176,6 +177,10 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      fake-indexeddb:
+        specifier: 6.2.9
+        version: 6.2.9
 
 packages:
 
@@ -2583,6 +2588,10 @@ packages:
     resolution: {integrity: sha512-0LNuMvs8/5mRYhnCR4k+lGV7fqPMs6Bnksda4S3zsCUmdxBpAn4zU4NNzXdq1pMKe/H4W5t/zVIDSJ/H3e0vDA==}
     engines: {node: ^18.14.0 || ^20.0.0 || ^22.0.0 || >=24.0.0}
 
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
+    engines: {node: '>=18'}
+
   fast-csv@4.3.6:
     resolution: {integrity: sha512-2RNSpuwwsJGP0frGsOmTb9oUF+VkFSM4SyLTDgwf2ciHWTarN0lQTC+F2f/t5J9QjW+c65VFIAAu85GsvMIusw==}
     engines: {node: '>=10.0.0'}
@@ -2633,11 +2642,6 @@ packages:
 
   fs.realpath@1.0.0:
     resolution: {integrity: sha512-OO0pH2lK6a0hZnAdau5ItzHPI6pUlvI7jMVnxUQRtw4owF2wk8lOSabtGDCTP4Ggrg2MbGnWO9X8K1t4+fGMDw==}
-
-  fsevents@2.3.3:
-    resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
-    engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
-    os: [darwin]
 
   fstream@1.0.12:
     resolution: {integrity: sha512-WvJ193OHa0GHPEL+AycEJgxvBEwyfRkN1vhjca23OaPVMCaLCXTd5qAu82AjTcgP1UJmytkOKb63Ypde7raDIg==}
@@ -3854,11 +3858,6 @@ packages:
 
   tslib@2.9.1:
     resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==}
-
-  tsx@4.23.15:
-    resolution: {integrity: sha512-Yiex1Ovn8z2xPpOWckIiysV1SSyRMY9BkLF++q0yKiDxCqRhosKfMg3janKkiLBwZ5c/YryloKwGZcrEmtwxKw==}
-    engines: {node: '>=18.0.0'}
-    hasBin: true
 
   type-detect@4.0.8:
     resolution: {integrity: sha512-0fr/mIH1dlO+x7TlcMy+bIDqKPsw/70tVyeHW787goQjhmqaZe10uwLujubK9q9Lg6Fiho1KUKDYz0Z7k7g5/g==}
@@ -6625,6 +6624,8 @@ snapshots:
       jest-mock: 30.5.2
       jest-util: 30.5.1
 
+  fake-indexeddb@6.2.9: {}
+
   fast-csv@4.3.6:
     dependencies:
       '@fast-csv/format': 4.3.5
@@ -6668,9 +6669,6 @@ snapshots:
   fs-constants@1.0.0: {}
 
   fs.realpath@1.0.0: {}
-
-  fsevents@2.3.3:
-    optional: true
 
   fstream@1.0.12:
     dependencies:
@@ -7343,7 +7341,7 @@ snapshots:
       nwsapi: 2.2.28
       parse5: 7.2.1
       rrweb-cssom: 0.8.0
-      saxes: 6.0.0
+      saxes: 6.0.0(patch_hash=305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569)
       symbol-tree: 3.2.4
       tough-cookie: 5.1.1
       w3c-xmlserializer: 5.0.0
@@ -7884,7 +7882,7 @@ snapshots:
     dependencies:
       xmlchars: 2.2.0
 
-  saxes@6.0.0:
+  saxes@6.0.0(patch_hash=305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569):
     dependencies:
       xmlchars: 2.2.0
 
@@ -8104,12 +8102,6 @@ snapshots:
       which-typed-array: 1.1.24
 
   tslib@2.9.1: {}
-
-  tsx@4.23.15:
-    dependencies:
-      esbuild: 0.28.2
-    optionalDependencies:
-      fsevents: 2.3.3
 
   type-detect@4.0.8: {}
 

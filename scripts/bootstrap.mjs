@@ -199,17 +199,16 @@ const KIT_TOOLCHAIN_PACKAGES = { esbuild: "esbuild", tailwind: "tailwindcss" }
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 /**
- * The version of `name` that Node resolves from `directory`: the first
- * `node_modules/<name>/package.json` up the tree, read directly so a package
- * whose exports map hides its package.json still counts.
+ * Search the package's pnpm store and the checkout's hoisted dependencies.
+ * Read package.json directly because a package can hide it via exports.
  */
-function resolvedVersion(directory, name) {
+function resolvedVersion(root, name, directory = root) {
   for (let current = directory; ; current = path.dirname(current)) {
     if (path.basename(current) !== "node_modules") {
       const file = path.join(current, "node_modules", name, "package.json")
       if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8")).version
     }
-    if (path.dirname(current) === current) return undefined
+    if (current === root || path.dirname(current) === current) return undefined
   }
 }
 
@@ -228,11 +227,12 @@ export function assertKitDependencies({ root = ROOT, kitSha256 } = {}) {
       `${KIT_DIR} is not the pinned kit ${kitSha256.slice(0, 12)}; run \`node scripts/bootstrap.mjs\``
     )
   const manifest = JSON.parse(bytes.toString("utf8"))
+  const checkout = fs.realpathSync(root)
   const problems = []
   for (const [key, name] of Object.entries(KIT_TOOLCHAIN_PACKAGES)) {
     const expected = manifest.toolchain?.[key]
     if (expected === undefined) continue
-    const installed = resolvedVersion(root, name)
+    const installed = resolvedVersion(checkout, name)
     if (installed !== expected)
       problems.push(
         `${name} ${installed ?? "is not installed"}; the kit was built with ${expected}`
@@ -247,7 +247,7 @@ export function assertKitDependencies({ root = ROOT, kitSha256 } = {}) {
     const directory = fs.realpathSync(link)
     for (const [name, expected] of Object.entries(entry.dependencies ?? {})) {
       if (!EXACT_VERSION.test(expected)) continue
-      const installed = resolvedVersion(directory, name)
+      const installed = resolvedVersion(checkout, name, directory)
       if (installed !== expected)
         problems.push(
           `${entry.name} declares ${name} ${expected}; it resolves ${installed ?? "nothing"} here`

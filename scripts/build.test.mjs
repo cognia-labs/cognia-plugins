@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -10,6 +11,30 @@ import JSZip from "jszip"
 import { buildAll, frontendPlugins } from "./build.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+
+test("importing the producer keeps the installed kit independent of the caller's SDK aliases", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "plugin-caller-"))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await writeFile(join(cwd, "checkout.ts"), "export const source = 'checkout'")
+  await writeFile(
+    join(cwd, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { paths: { "@cognia/plugin-sdk": ["./checkout.ts"] } } })
+  )
+  const bootstrap = new URL("./bootstrap.mjs", import.meta.url)
+  const producer = new URL("./plugin/artifacts/produce.mjs", import.meta.url)
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { assertKitDependencies } from ${JSON.stringify(bootstrap)}
+       assertKitDependencies()
+       await import(${JSON.stringify(producer)})
+       assertKitDependencies()`,
+    ],
+    { cwd }
+  )
+})
 
 test("the release packager builds both subscription parser entries directly from source", async (t) => {
   const outDir = await mkdtemp(join(tmpdir(), "subscription-packages-"))

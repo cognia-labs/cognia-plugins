@@ -1,6 +1,7 @@
 packages:
   - .
 patchedDependencies:
+  "saxes@6.0.0": patches/saxes@6.0.0.patch
   "@sinonjs/fake-timers@15.4.0": patches/@sinonjs__fake-timers@15.4.0.patch
   "@novnc/novnc@1.6.0": patches/@novnc__novnc@1.6.0.patch
 overrides:
