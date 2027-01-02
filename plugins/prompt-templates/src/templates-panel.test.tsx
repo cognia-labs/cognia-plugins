@@ -37,6 +37,7 @@ function makeHarness(seed: Record<string, string> = {}) {
     remove: async (key: string) => {
       map.delete(key)
     },
+    has: async (key: string) => map.has(key),
     keys: async () => Array.from(map.keys()),
   }
   const store = createTemplateStore(storage)
@@ -128,6 +129,61 @@ describe("templates panel", () => {
     )
   })
 
+  it.each(["missing", "exception"])(
+    "blocks an unreadable row and retries just that row (%s)",
+    async (mode) => {
+      const f = makeHarness({ "template:daily": "line 1\nline 2", "template:ok": "valid" })
+      const get = jest.spyOn(f.storage, "get")
+      if (mode === "missing") get.mockResolvedValueOnce(undefined)
+      else get.mockRejectedValueOnce(new Error("temporary"))
+      const Panel = createTemplatesPanel(f.ctx, f.store)
+      const { rerender } = render(<Panel {...renderProps} />)
+      expect(await screen.findByRole("alert")).toHaveTextContent("daily")
+      expect(screen.queryByRole("button", { name: /insert template "daily"/i })).toBeNull()
+      expect(screen.queryByRole("button", { name: /copy template "daily"/i })).toBeNull()
+      expect(await screen.findByRole("button", { name: /copy template "ok"/i })).toBeEnabled()
+      expect(f.appendToComposer).not.toHaveBeenCalled()
+      expect(f.writeText).not.toHaveBeenCalled()
+      expect(f.showToast).not.toHaveBeenCalled()
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }))
+      rerender(
+        <Panel
+          {...renderProps}
+          resource={{ kind: "session", sessionId: "s-2", capabilities: [] }}
+        />
+      )
+      await userEvent.click(await screen.findByRole("button", { name: /insert template "daily"/i }))
+      expect(f.appendToComposer).toHaveBeenCalledWith("line 1\nline 2", { sessionId: "s-2" })
+      expect(get.mock.calls.filter(([key]) => key === "template:ok")).toHaveLength(1)
+    }
+  )
+
+  it("only reads visible templates and supports a keyboard search without reloading peers", async () => {
+    const seed = Object.fromEntries(
+      Array.from({ length: 250 }, (_, i) => [`template:n${String(i).padStart(3, "0")}`, `body${i}`])
+    )
+    const f = makeHarness(seed)
+    const get = jest.spyOn(f.storage, "get")
+    const keys = jest.spyOn(f.storage, "keys")
+    const Panel = createTemplatesPanel(f.ctx, f.store)
+    render(<Panel {...renderProps} />)
+    expect(await screen.findAllByRole("listitem")).toHaveLength(20)
+    expect(get).toHaveBeenCalledTimes(20)
+    get.mockClear()
+    await act(async () => {
+      await f.store.save("n000", "updated", true)
+    })
+    expect(await screen.findByText("updated")).toBeInTheDocument()
+    expect(get.mock.calls.map(([key]) => key)).toEqual(["template:n000"])
+    expect(keys).toHaveBeenCalledTimes(1)
+    await userEvent.type(screen.getByRole("searchbox", { name: "Find a template" }), "n249")
+    const button = await screen.findByRole("button", { name: /insert template "n249"/i })
+    await userEvent.tab()
+    expect(button).toHaveFocus()
+    await userEvent.keyboard("{Enter}")
+    expect(f.appendToComposer).toHaveBeenCalledWith("body249", { sessionId: "s-1" })
+  })
+
   it("points at the command that creates one when there are none", async () => {
     const { ctx, store } = makeHarness()
     const Panel = createTemplatesPanel(ctx, store)
@@ -163,6 +219,41 @@ describe("templates panel", () => {
     rerender(<Panel {...renderProps} active />)
 
     expect(await screen.findByText("added-later")).toBeInTheDocument()
+  })
+
+  it("offers only fresh bodies after reactivation, including changes during the list read", async () => {
+    const f = makeHarness()
+    const Panel = createTemplatesPanel(f.ctx, f.store)
+    const { rerender } = render(<Panel {...renderProps} />)
+    await screen.findByText("No prompt templates yet")
+    await act(async () => {
+      await f.store.save("daily", "deleted")
+      await f.store.save("weekly", "old")
+    })
+    await screen.findByRole("button", { name: /insert template "daily"/i })
+    rerender(<Panel {...renderProps} active={false} />)
+    await f.store.remove("daily")
+    let release!: (names: string[]) => void
+    jest.spyOn(f.storage, "keys").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        })
+    )
+    rerender(
+      <Panel {...renderProps} resource={{ kind: "session", sessionId: "s-2", capabilities: [] }} />
+    )
+    expect(screen.queryAllByRole("button")).toHaveLength(0)
+    expect(screen.queryByText("deleted")).toBeNull()
+    await act(async () => {
+      await f.store.save("weekly", "replacement", true)
+      release(["template:weekly"])
+    })
+    expect(screen.queryByText("daily")).toBeNull()
+    await userEvent.click(await screen.findByRole("button", { name: /insert template "weekly"/i }))
+    await userEvent.click(screen.getByRole("button", { name: /copy template "weekly"/i }))
+    expect(f.appendToComposer).toHaveBeenCalledWith("replacement", { sessionId: "s-2" })
+    expect(f.writeText).toHaveBeenCalledWith("replacement")
   })
 
   it("refreshes while open when a template is saved or deleted", async () => {

@@ -14,7 +14,9 @@
  * Slash commands:
  *   /template <name>            — insert the template into the composer
  *   /template-add <name> <body> — store a new template
+ *   /template-replace <name> <body> — replace a saved body
  *   /template-remove <name>     — delete a template
+ *   /template-undo <name>       — undo a replacement or deletion
  *   /template-list              — list the available templates
  *
  * `/template-add` reads the body from `context.rawArgs` — the text as typed —
@@ -82,22 +84,17 @@ const definition = definePlugin({
     // Pushed rather than declared via `getBadge`: the count only changes when a
     // command writes storage, which happens outside any render. (The two are
     // additive in the registry, so using both would double-count.)
-    const refreshBadge = async () => {
-      ctx.contextPanels.setBadge(PANEL_ID, (await store.list()).length)
-    }
+    const names = new Set(await store.list())
+    ctx.contextPanels.setBadge(PANEL_ID, names.size)
     ctx.lifecycle.onDispose(
-      store.subscribe(() => {
-        refreshBadge().catch((error: unknown) =>
-          ctx.logger.warn(`prompt-templates: badge refresh failed: ${String(error)}`)
-        )
+      store.subscribe((change) => {
+        if (change.type === "removed") names.delete(change.name)
+        else names.add(change.name)
+        ctx.contextPanels.setBadge(PANEL_ID, names.size)
       }),
       "prompt-templates:badge"
     )
-    await refreshBadge()
 
-    // All four commands are DECLARED in plugin.json (`commands[]`) and handled
-    // here; the manager owns registration and teardown. Each answers with a
-    // localized message the host posts into the originating chat.
     return {
       onCommand: async (command: string, argv: string[], context?: PluginCommandContext) => {
         const say = (key: string, params?: Record<string, string | number>) => ({
@@ -124,19 +121,33 @@ const definition = definePlugin({
             }
             return say("command.inserted", { name })
           }
-          case "template-add": {
+          case "template-add":
+          case "template-replace": {
             const parsed = parseAdd(argv, context?.rawArgs)
-            if (!parsed) return say("command.addUsage")
-            await store.save(parsed.name, parsed.body)
-            return say("command.saved", { name: parsed.name })
+            const replace = command === "template-replace"
+            if (!parsed) return say(replace ? "command.replaceUsage" : "command.addUsage")
+            const status = await store.save(parsed.name, parsed.body, replace)
+            const messages = {
+              created: "command.saved",
+              exists: "command.exists",
+              replaced: "command.replaced",
+              missing: "command.notFound",
+            }
+            return say(messages[status], { name: parsed.name })
+          }
+          case "template-undo": {
+            const name = argv.join(" ").trim()
+            if (!name) return say("command.undoUsage")
+            return say((await store.undo(name)) ? "command.restored" : "command.undoUnavailable", {
+              name,
+            })
           }
           case "template-remove": {
             const name = argv.join(" ").trim()
             if (!name) return say("command.removeUsage")
-            // Report the truth: a name that never existed is "not found",
-            // not "removed".
-            if (!(await store.remove(name))) return say("command.notFound", { name })
-            return say("command.removed", { name })
+            const status = await store.remove(name)
+            if (!status) return say("command.notFound", { name })
+            return say(status === true ? "command.removed" : "command.removedWithoutUndo", { name })
           }
           case "template-list": {
             const names = await store.list()

@@ -27,6 +27,7 @@ function makeCtx(locale: "en" | "zh-CN" = "en") {
     remove: async (k: string) => {
       store.delete(k)
     },
+    has: async (key: string) => store.has(key),
     keys: async () => Array.from(store.keys()),
   }
   const disposers: Array<() => void> = []
@@ -73,13 +74,15 @@ async function activate(locale: "en" | "zh-CN" = "en") {
 }
 
 describe("prompt-templates (built-in)", () => {
-  it("declares four commands and least-privilege permissions", () => {
+  it("declares all commands and least-privilege permissions", () => {
     const manifest = promptTemplatesPlugin.manifest
     expect(manifest.commands?.map((c) => c.id).sort()).toEqual([
       "template",
       "template-add",
       "template-list",
       "template-remove",
+      "template-replace",
+      "template-undo",
     ])
     // extension:ui + session:read → the session-scoped panel; session:write →
     // appendToComposer; clipboard:write → the panel's Copy. No settings access.
@@ -96,7 +99,7 @@ describe("prompt-templates (built-in)", () => {
     expect(LOCALES.en["panel.label"]).toBe("Prompt Templates")
   })
 
-  it("declines a command that isn't one of its four", async () => {
+  it("declines a command that isn't declared", async () => {
     const { hooks } = await activate()
     expect(await hooks.onCommand("someone-elses", [])).toBe(false)
   })
@@ -174,6 +177,25 @@ describe("prompt-templates (built-in)", () => {
     expect(appendToComposer).not.toHaveBeenCalled()
   })
 
+  it("keeps a duplicate name until explicit replacement and can undo a replacement or removal", async () => {
+    const { run, store } = await activate()
+    await run("template-add", ["daily", "first"])
+    expect((await run("template-add", ["daily", "other"])).message).toContain("/template-replace")
+    expect(store.get("template:daily")).toBe("first")
+    expect((await run("template-replace", ["daily", "revised"])).message).toContain(
+      "/template-undo"
+    )
+    expect(store.get("template:daily")).toEqual({ body: "revised", revision: expect.any(String) })
+    expect((await run("template", ["daily"])).message).toContain('Inserted template "daily"')
+    await run("template-undo", ["daily"])
+    expect(store.get("template:daily")).toBe("first")
+    expect((await run("template-remove", ["daily"])).message).toContain("/template-undo")
+    expect(store.has("template:daily")).toBe(false)
+    await run("template-undo", ["daily"])
+    expect(store.get("template:daily")).toBe("first")
+    expect((await run("template-replace", ["other", "new"])).message).toContain("not found")
+  })
+
   it("template-list returns the saved names", async () => {
     const { run } = await activate()
     expect((await run("template-list")).message).toBe("No prompt templates saved yet.")
@@ -185,9 +207,23 @@ describe("prompt-templates (built-in)", () => {
   it("template-remove deletes the entry and reports not-found truthfully", async () => {
     const { run } = await activate()
     await run("template-add", ["foo", "bar"])
-    expect((await run("template-remove", ["foo"])).message).toBe('Removed template "foo".')
+    expect((await run("template-remove", ["foo"])).message).toBe(
+      'Removed template "foo". Undo in this session within five minutes with /template-undo foo.'
+    )
     expect((await run("template", ["foo"])).message).toBe('Template "foo" not found.')
     expect((await run("template-remove", ["ghost"])).message).toBe('Template "ghost" not found.')
+  })
+
+  it("does not promise undo when a small deletion cannot fund its receipt", async () => {
+    const { run, store, ctx } = await activate()
+    store.set("template:x", "y")
+    jest
+      .spyOn(ctx.storage, "set")
+      .mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"))
+    expect((await run("template-remove", ["x"])).message).toBe(
+      'Removed template "x". Storage is full, so undo is unavailable.'
+    )
+    expect(store.has("template:x")).toBe(false)
   })
 
   it("each command prints its usage when required args are missing", async () => {

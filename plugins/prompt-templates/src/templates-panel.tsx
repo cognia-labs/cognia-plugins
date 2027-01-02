@@ -10,10 +10,8 @@
  *
  * Each template offers Insert (appends the body, verbatim, to the composer of
  * the chat this workbench belongs to — `ctx.chat.appendToComposer`) and Copy.
- * The list re-reads whenever the panel becomes active AND whenever the store
- * reports a save / delete, so a `/template-add` while the panel is open shows
- * up immediately. A failed read shows an error with a retry, never a silent
- * empty list.
+ * Read names on activation, fetch bodies for visible rows and apply individual
+ * changes while the panel is open.
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -29,40 +27,154 @@ export const PLUGIN_ID = "cognia-prompt-templates"
 
 type PanelContext = Pick<PluginContext, "chat" | "clipboard" | "ui" | "logger">
 
+type TemplateSummary = { name: string; body?: string }
+const PAGE_SIZE = 20
+
 type LoadState =
-  { status: "loading" } | { status: "error" } | { status: "ready"; templates: TemplateEntry[] }
+  { status: "loading" } | { status: "error" } | { status: "ready"; templates: TemplateSummary[] }
 
 export function createTemplatesPanel(ctx: PanelContext, store: TemplateStore) {
-  return function TemplatesPanel({ active, resource }: ContextPanelRenderProps) {
+  function TemplateRow({
+    summary,
+    insert,
+    copy,
+  }: {
+    summary: TemplateSummary
+    insert: (entry: TemplateEntry) => void
+    copy: (entry: TemplateEntry) => Promise<void>
+  }) {
+    const t = usePluginTranslations(PLUGIN_ID)
+    const [loaded, setLoaded] = useState<string | null | undefined>()
+    const [attempt, setAttempt] = useState(0)
+    useEffect(() => {
+      if (summary.body) return
+      let active = true
+      void store.read(summary.name).then(
+        (body) => {
+          if (active) setLoaded(body ?? null)
+        },
+        (error: unknown) => {
+          if (active) {
+            ctx.logger.error("prompt-templates: reading a template failed", error)
+            setLoaded(null)
+          }
+        }
+      )
+      return () => {
+        active = false
+      }
+    }, [summary, attempt])
+
+    const body = summary.body ?? loaded
+    if (body === null)
+      return (
+        <li
+          role="alert"
+          className="flex items-center justify-between gap-2 text-sm text-destructive"
+        >
+          {t("panel.unavailable", { name: summary.name })}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setLoaded(undefined)
+              setAttempt((value) => value + 1)
+            }}
+          >
+            {t("panel.retry")}
+          </Button>
+        </li>
+      )
+    if (!body)
+      return (
+        <li aria-busy className="truncate text-sm">
+          {summary.name}
+        </li>
+      )
+    const entry = { name: summary.name, body }
+    return (
+      <li className="flex min-w-0 max-w-full items-start gap-2 rounded-md px-2 py-1.5 [@media(hover:hover)]:hover:bg-muted">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium">{entry.name}</p>
+          <p className="line-clamp-2 whitespace-pre-line break-words text-xs text-muted-foreground">
+            {entry.body}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="h-9 gap-1 px-2 text-xs sm:h-7"
+            aria-label={t("panel.insertLabel", { name: entry.name })}
+            onClick={() => insert(entry)}
+          >
+            <TextCursorInputIcon className="size-3.5" aria-hidden />
+            {t("panel.insert")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-9 sm:size-7"
+            aria-label={t("panel.copyLabel", { name: entry.name })}
+            onClick={() => void copy(entry)}
+          >
+            <ClipboardCopyIcon className="size-3.5" aria-hidden />
+          </Button>
+        </div>
+      </li>
+    )
+  }
+
+  function ActiveTemplatesPanel({ resource }: Pick<ContextPanelRenderProps, "resource">) {
     const t = usePluginTranslations(PLUGIN_ID)
     const [state, setState] = useState<LoadState>({ status: "loading" })
+    const [limit, setLimit] = useState(PAGE_SIZE)
+    const [query, setQuery] = useState("")
     const [reloadToken, setReloadToken] = useState(0)
     const sessionId = resource.kind === "session" ? resource.sessionId : undefined
 
-    // Storage is written by the slash commands, which can run while this panel
-    // sits hidden behind `<Activity>` — re-read on every activation, and on
-    // every store change while it is active.
     useEffect(() => {
-      if (!active) return
       let cancelled = false
-      const load = () => {
-        store
-          .readAll()
-          .then((templates) => {
-            if (!cancelled) setState({ status: "ready", templates })
+      let updates: Map<string, string | undefined> | undefined = new Map()
+      const unsubscribe = store.subscribe((change) => {
+        const body = change.type === "removed" ? undefined : change.body
+        updates?.set(change.name, body)
+        setState((current) => {
+          if (current.status !== "ready") return current
+          const templates = current.templates.filter((entry) => entry.name !== change.name)
+          if (body) templates.push({ name: change.name, body })
+          templates.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+          return { status: "ready", templates }
+        })
+      })
+      void store.list().then(
+        (names) => {
+          if (cancelled) return
+          const summaries = new Map<string, TemplateSummary>(names.map((name) => [name, { name }]))
+          for (const [name, body] of updates!) {
+            if (body) summaries.set(name, { name, body })
+            else summaries.delete(name)
+          }
+          updates = undefined
+          setState({
+            status: "ready",
+            templates: [...summaries.keys()].sort().map((name) => summaries.get(name)!),
           })
-          .catch((error: unknown) => {
-            ctx.logger.error("prompt-templates: reading templates failed", error)
-            if (!cancelled) setState({ status: "error" })
-          })
-      }
-      load()
-      const unsubscribe = store.subscribe(load)
+        },
+        (error: unknown) => {
+          updates = undefined
+          ctx.logger.error("prompt-templates: reading templates failed", error)
+          if (!cancelled) setState({ status: "error" })
+        }
+      )
       return () => {
         cancelled = true
         unsubscribe()
       }
-    }, [active, reloadToken])
+    }, [reloadToken])
 
     const insert = useCallback(
       (entry: TemplateEntry) => {
@@ -134,45 +246,38 @@ export function createTemplatesPanel(ctx: PanelContext, store: TemplateStore) {
       )
     }
 
-    return (
-      <ul className="flex h-full w-full min-w-0 max-w-full flex-col gap-1 overflow-x-hidden overflow-y-auto p-2">
-        {state.templates.map((entry) => (
-          <li
-            key={entry.name}
-            className="flex min-w-0 max-w-full items-start gap-2 rounded-md px-2 py-1.5 [@media(hover:hover)]:hover:bg-muted"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{entry.name}</p>
-              <p className="line-clamp-2 whitespace-pre-line break-words text-xs text-muted-foreground">
-                {entry.body}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="h-9 gap-1 px-2 text-xs sm:h-7"
-                aria-label={t("panel.insertLabel", { name: entry.name })}
-                onClick={() => insert(entry)}
-              >
-                <TextCursorInputIcon className="size-3.5" aria-hidden />
-                {t("panel.insert")}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-9 sm:size-7"
-                aria-label={t("panel.copyLabel", { name: entry.name })}
-                onClick={() => void copy(entry)}
-              >
-                <ClipboardCopyIcon className="size-3.5" aria-hidden />
-              </Button>
-            </div>
-          </li>
-        ))}
-      </ul>
+    const filtered = state.templates.filter((entry) =>
+      entry.name.toLowerCase().includes(query.trim().toLowerCase())
     )
+    return (
+      <div className="flex h-full min-w-0 flex-col gap-2 overflow-hidden p-2">
+        <input
+          type="search"
+          aria-label={t("panel.find")}
+          placeholder={t("panel.find")}
+          className="h-9 min-w-0 shrink-0 rounded-md border bg-background px-2 text-sm"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setLimit(PAGE_SIZE)
+          }}
+        />
+        {!filtered.length ? <p role="status">{t("panel.noMatches")}</p> : null}
+        <ul className="flex w-full min-w-0 max-w-full flex-col gap-1 overflow-x-hidden overflow-y-auto">
+          {filtered.slice(0, limit).map((summary) => (
+            <TemplateRow key={summary.name} summary={summary} insert={insert} copy={copy} />
+          ))}
+        </ul>
+        {filtered.length > limit ? (
+          <Button type="button" variant="outline" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+            {t("panel.more")}
+          </Button>
+        ) : null}
+      </div>
+    )
+  }
+
+  return function TemplatesPanel({ active, resource }: ContextPanelRenderProps) {
+    return active ? <ActiveTemplatesPanel resource={resource} /> : null
   }
 }
