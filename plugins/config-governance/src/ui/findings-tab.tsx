@@ -17,7 +17,7 @@ import {
 import { renderHunk } from "../engine/diff"
 import type { Finding, FindingGroup, Hunk } from "../model"
 import { PLUGIN_ID } from "../model"
-import type { SurfaceApplyResult } from "../runtime/apply"
+import { planApply, type SurfaceApplyResult } from "../runtime/apply"
 import { hasPromptCenterEntry, type GovernanceRuntime } from "../runtime/runtime"
 import { GROUPS } from "../runtime/store"
 import { act } from "./act"
@@ -48,11 +48,15 @@ export function selectableByDefault(
     .map((finding) => finding.id)
 }
 
-export function FindingsTab({ runtime, workspaceId, data, busy }: FindingsTabProps) {
+export function FindingsTab(props: FindingsTabProps) {
+  return <WorkspaceFindings key={JSON.stringify(props.workspaceId)} {...props} />
+}
+
+function WorkspaceFindings({ runtime, workspaceId, data, busy }: FindingsTabProps) {
   const t = usePluginTranslations(PLUGIN_ID)
   const [group, setGroup] = useState<GroupFilter>("all")
   const [showKept, setShowKept] = useState(false)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [selection, select] = useState({ runId: data.run?.id, ids: new Set<string>() })
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [results, setResults] = useState<SurfaceApplyResult[] | null>(null)
   const [enforcing, setEnforcing] = useState<string | null>(null)
@@ -84,9 +88,16 @@ export function FindingsTab({ runtime, workspaceId, data, busy }: FindingsTabPro
     return next
   }
 
+  const sameReview = selection.runId === data.run?.id
+  const requested = new Set(sameReview ? [...selection.ids].filter((id) => !data.kept.has(id)) : [])
+  const preview =
+    data.run && data.run.workspaceId === workspaceId ? planApply(data.run, requested) : []
+  const selected = new Set(preview.flatMap((group) => group.hunks.map((h) => h.findingId)))
+  const setSelected = (ids: Set<string>) => select({ runId: data.run?.id, ids })
+  const changes = new Map(data.findings.map((finding) => [finding.id, finding]))
   const apply = () =>
     act(
-      runtime.apply(workspaceId, selected).then((next) => {
+      runtime.apply(workspaceId, selected, data.run?.id).then((next) => {
         setResults(next)
         setSelected(new Set())
       }),
@@ -140,17 +151,86 @@ export function FindingsTab({ runtime, workspaceId, data, busy }: FindingsTabPro
       </div>
       <p className="text-[11px] text-muted-foreground">{t("findings.applyHint")}</p>
 
+      {preview.length > 0 && (
+        <section
+          className="space-y-2 rounded-md border p-2 text-xs"
+          aria-label={t("findings.selectedChanges")}
+        >
+          <h3 className="font-medium">{t("findings.selectedChanges")}</h3>
+          {preview.map(({ surfaceKey, hunks: edits }) => (
+            <div className="space-y-1" key={surfaceKey}>
+              <p className="break-all font-mono">
+                {names.get(surfaceKey)} · {surfaceKey}
+              </p>
+              {edits.map((h) => {
+                const move = changes.get(h.findingId)
+                return move?.moveTo ? (
+                  <p key={h.findingId}>
+                    {t("findings.movePlan", {
+                      source: move.location.surfaceKey,
+                      target: move.moveTo,
+                    })}
+                  </p>
+                ) : null
+              })}
+              <DiffView
+                lines={edits.flatMap((h) => renderHunk(h))}
+                label={t("findings.diffLabel")}
+              />
+            </div>
+          ))}
+        </section>
+      )}
+
       {results && (
         <ul
           className="space-y-1 rounded-md border p-2 text-xs"
           data-testid="governance-apply-results"
         >
-          {results.map((result) => (
-            <li key={result.surfaceKey}>
+          {results.map((result, index) => (
+            <li key={index}>
               {t(`applyStatus.${result.status}`, {
                 name: names.get(result.surfaceKey) ?? result.surfaceKey,
                 count: result.hunks,
               })}
+              {result.blocked && (
+                <p>
+                  {t("applyStatus.blocked", {
+                    name: names.get(result.surfaceKey) ?? result.surfaceKey,
+                    count: result.blocked,
+                  })}
+                </p>
+              )}
+              {result.unrecorded && (
+                <div className="flex items-center gap-2">
+                  {t("apply.recordFailed")}
+                  <Button
+                    size="sm"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const change = result.unrecorded!
+                      act(
+                        runtime
+                          .recordApplied(change)
+                          .then(() =>
+                            setResults(
+                              (current) =>
+                                current?.map((row) =>
+                                  row === result
+                                    ? { ...row, recordError: undefined, unrecorded: undefined }
+                                    : row
+                                ) ?? null
+                            )
+                          ),
+                        t
+                      )
+                    }}
+                  >
+                    {t("apply.retryRecord")}
+                  </Button>
+                </div>
+              )}
               {result.error ? ` — ${result.error}` : ""}
             </li>
           ))}
@@ -178,7 +258,7 @@ export function FindingsTab({ runtime, workspaceId, data, busy }: FindingsTabPro
                       aria-label={t("findings.select")}
                       checked={selected.has(finding.id)}
                       disabled={busy || kept}
-                      onCheckedChange={() => setSelected((current) => toggle(current, finding.id))}
+                      onCheckedChange={() => setSelected(toggle(selected, finding.id))}
                     />
                   )}
                   <span className="text-xs font-medium">{t(`pattern.${finding.pattern}`)}</span>
@@ -234,7 +314,11 @@ export function FindingsTab({ runtime, workspaceId, data, busy }: FindingsTabPro
                     size="sm"
                     variant="ghost"
                     disabled={busy}
-                    onClick={() => act(runtime.setKept(workspaceId, finding.id, !kept), t)}
+                    onClick={() => {
+                      if (!kept && selected.has(finding.id))
+                        setSelected(toggle(selected, finding.id))
+                      act(runtime.setKept(workspaceId, finding.id, !kept), t)
+                    }}
                   >
                     {kept ? t("findings.unkeep") : t("findings.keep")}
                   </Button>

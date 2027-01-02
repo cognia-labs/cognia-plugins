@@ -177,7 +177,7 @@ describe("FindingsTab", () => {
     )
     fireEvent.click(screen.getByText("Select suggested edits"))
     fireEvent.click(screen.getByText("Apply selected (1)"))
-    await waitFor(() => expect(rt.apply).toHaveBeenCalledWith("w", new Set(["a"])))
+    await waitFor(() => expect(rt.apply).toHaveBeenCalledWith("w", new Set(["a"]), "r"))
     expect(await screen.findByText("CLAUDE.md: 1 change(s) applied")).toBeTruthy()
     fireEvent.click(screen.getAllByText("Show change")[0]!)
     expect(screen.getByTestId("governance-diff").textContent).toContain("old line")
@@ -215,4 +215,75 @@ describe("FindingsTab", () => {
     fireEvent.click(screen.getByText("Block"))
     expect(rt.adopt).toHaveBeenCalledWith(check, "block", "w", "u")
   })
+})
+
+it("removes kept and out-of-review changes from the selection and previews the chosen target", async () => {
+  const rt = runtime()
+  const original = data([finding("a")], [hunk("a")])
+  const view = (value: typeof original) => (
+    <FindingsTab runtime={rt} workspaceId="w" data={value} busy={false} />
+  )
+  const { rerender } = render(view(original))
+  const select = () => fireEvent.click(screen.getByText("Select suggested edits"))
+  select()
+  expect(screen.getByText("Apply selected (1)")).toBeTruthy()
+  expect(screen.getByText("old line")).toBeTruthy()
+  fireEvent.click(screen.getByText("Keep this rule"))
+  expect(screen.getByText("Apply selected (0)")).toBeTruthy()
+  rerender(view({ ...original, kept: new Set(["a"]) }))
+  fireEvent.click(screen.getByText("Apply selected (0)"))
+  expect(rt.apply).not.toHaveBeenCalled()
+  rerender(view(original))
+  expect(screen.getByText("Apply selected (0)")).toBeTruthy()
+  select()
+  rerender(view({ ...original, run: { ...original.run!, id: "new" } }))
+  expect(screen.getByText("Apply selected (0)")).toBeTruthy()
+})
+
+it("discards selections when returning to a previous workspace", () => {
+  const rt = runtime()
+  const original = data([finding("a")], [hunk("a")])
+  const view = (id: string) => (
+    <FindingsTab
+      runtime={rt}
+      workspaceId={id}
+      data={{ ...original, run: { ...original.run!, workspaceId: id } }}
+      busy={false}
+    />
+  )
+  const { rerender } = render(view("w"))
+  fireEvent.click(screen.getByText("Select suggested edits"))
+  rerender(view("other"))
+  rerender(view("w"))
+  expect(screen.getByText("Apply selected (0)")).toBeTruthy()
+})
+
+it("retries only the journal after a committed write", async () => {
+  const rt = runtime()
+  const unrecorded = { id: "saved" }
+  const recordApplied = jest.fn(async () => {})
+  Object.assign(rt, { recordApplied })
+  jest.mocked(rt.apply).mockResolvedValueOnce([
+    {
+      surfaceKey: KEY,
+      status: "applied",
+      hunks: 1,
+      recordError: "quota",
+      unrecorded: unrecorded as never,
+    },
+  ])
+  render(
+    <FindingsTab
+      runtime={rt}
+      workspaceId="w"
+      data={data([finding("a")], [hunk("a")])}
+      busy={false}
+    />
+  )
+  fireEvent.click(screen.getByText("Select suggested edits"))
+  fireEvent.click(screen.getByText("Apply selected (1)"))
+  fireEvent.click(await screen.findByText("Retry history only"))
+  await waitFor(() => expect(screen.queryByText("Retry history only")).toBeNull())
+  expect(recordApplied).toHaveBeenCalledWith(unrecorded)
+  expect(rt.apply).toHaveBeenCalledTimes(1)
 })

@@ -33,6 +33,7 @@ import { applySelected, type SurfaceApplyResult } from "./apply"
 import { runAudit } from "./audit"
 import {
   GovernanceStore,
+  type AppliedChange,
   type EvalRecord,
   type StorageLike,
   type StoredAdherence,
@@ -280,6 +281,7 @@ export class GovernanceRuntime {
     const touched = new Set(keys)
     const touches = (finding: Finding) =>
       touched.has(finding.location.surfaceKey) ||
+      (finding.moveTo !== undefined && touched.has(finding.moveTo)) ||
       (finding.related ?? []).some((location) => touched.has(location.surfaceKey))
     const dropped = new Set(previous.findings.filter(touches).map((finding) => finding.id))
     return {
@@ -342,25 +344,42 @@ export class GovernanceRuntime {
     this.changed()
   }
 
+  async recordApplied(change: AppliedChange): Promise<void> {
+    await this.store.recordApplied(change)
+    this.changed()
+  }
+
   async apply(
     workspaceId: string | null,
-    findingIds: ReadonlySet<string>
+    findingIds: ReadonlySet<string>,
+    reviewedRunId?: string
   ): Promise<SurfaceApplyResult[]> {
-    const run = await this.store.latestRun(workspaceId)
-    if (!run) return []
-    const results = await this.exclusive("apply", workspaceId, async () =>
-      applySelected(
+    const results = await this.exclusive("apply", workspaceId, async (signal) => {
+      const [run, kept] = await Promise.all([
+        this.store.latestRun(workspaceId),
+        this.store.keptFindings(workspaceId),
+      ])
+      if (reviewedRunId !== undefined && reviewedRunId !== run?.id)
+        throw new Error(this.host.t("apply.reviewChanged"))
+      if (!run) return []
+      const selected = new Set([...findingIds].filter((id) => !kept.has(id)))
+      return applySelected(
         {
+          signal,
           agentConfig: this.host.agentConfig,
           now: () => this.host.now(),
           newId: () => this.host.newId(),
-          summarize: (name, hunks) => this.host.t("apply.summary", { name, count: hunks }),
+          summarize: (name, hunks, moves) =>
+            [
+              this.host.t("apply.summary", { name, count: hunks }),
+              ...moves.map((move) => this.host.t("findings.movePlan", move)),
+            ].join("\n"),
           record: (change) => this.store.recordApplied(change),
         },
         run,
-        findingIds
+        selected
       )
-    )
+    })
     // Re-check what was written, so the list shows what is left, not what was fixed.
     const recheck = [
       ...new Set(
@@ -369,7 +388,7 @@ export class GovernanceRuntime {
           .flatMap((result) => [result.surfaceKey, ...(result.resultKey ? [result.resultKey] : [])])
       ),
     ]
-    if (recheck.length > 0) {
+    if (recheck.length > 0 && !results.some((result) => result.status === "cancelled")) {
       try {
         await this.audit(workspaceId, recheck)
       } catch (error) {

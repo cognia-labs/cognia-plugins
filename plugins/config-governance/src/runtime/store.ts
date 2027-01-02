@@ -123,10 +123,38 @@ export function compactRun(run: AuditRun): AuditRun {
     evidence: clip(finding.evidence, MAX_EVIDENCE_CHARS),
   }))
   const kept = new Set(findings.map((finding) => finding.id))
-  const hunks: Hunk[] = run.hunks.filter((hunk) => kept.has(hunk.findingId)).slice(0, MAX_HUNKS)
+  const counts = new Map<string, number>()
+  for (const hunk of run.hunks) {
+    if (kept.has(hunk.findingId)) counts.set(hunk.findingId, (counts.get(hunk.findingId) ?? 0) + 1)
+  }
+  let remaining = MAX_HUNKS
+  let omitted = 0
+  for (const [id, count] of counts) {
+    if (count <= remaining) remaining -= count
+    else {
+      kept.delete(id)
+      omitted += count
+    }
+  }
+  const hunks: Hunk[] = run.hunks.filter((hunk) => kept.has(hunk.findingId))
   const notes = [...run.notes]
+  if (omitted) notes.push(`hunks-capped:${omitted}`)
   if (run.findings.length > findings.length) notes.push(`findings-capped:${run.findings.length}`)
   return { ...run, findings, hunks, notes }
+}
+
+let writeQueue = Promise.resolve()
+
+function updateRecords<T>(write: () => Promise<T>): Promise<T> {
+  if (globalThis.navigator?.locks) {
+    return navigator.locks.request("cognia:config-governance:write", write)
+  }
+  const result = writeQueue.then(write)
+  writeQueue = result.then(
+    () => undefined,
+    () => undefined
+  )
+  return result
 }
 
 export class GovernanceStore {
@@ -149,22 +177,24 @@ export class GovernanceStore {
   }
 
   async saveRun(run: AuditRun): Promise<AuditRun> {
-    const compact = compactRun(run)
-    await this.write(`run/${workspaceKey(run.workspaceId)}`, compact)
-    const history = await this.history(run.workspaceId)
-    const summary: RunSummary = {
-      runId: run.id,
-      at: run.finishedAt,
-      targetModel: run.targetModel,
-      counts: countGroups(run.findings),
-      high: run.findings.filter((finding) => finding.confidence === "high").length,
-      surfaces: run.surfaces.length,
-    }
-    await this.write(
-      `history/${workspaceKey(run.workspaceId)}`,
-      [summary, ...history].slice(0, MAX_HISTORY)
-    )
-    return compact
+    return updateRecords(async () => {
+      const compact = compactRun(run)
+      await this.write(`run/${workspaceKey(run.workspaceId)}`, compact)
+      const history = await this.history(run.workspaceId)
+      const summary: RunSummary = {
+        runId: run.id,
+        at: run.finishedAt,
+        targetModel: run.targetModel,
+        counts: countGroups(run.findings),
+        high: run.findings.filter((finding) => finding.confidence === "high").length,
+        surfaces: run.surfaces.length,
+      }
+      await this.write(
+        `history/${workspaceKey(run.workspaceId)}`,
+        [summary, ...history].slice(0, MAX_HISTORY)
+      )
+      return compact
+    })
   }
 
   async history(workspaceId: string | null): Promise<RunSummary[]> {
@@ -178,9 +208,11 @@ export class GovernanceStore {
   }
 
   async setKept(workspaceId: string | null, findingId: string, kept: boolean): Promise<void> {
-    const key = `kept/${workspaceKey(workspaceId)}`
-    const current = (await this.list<string>(key)).filter((id) => id !== findingId)
-    await this.write(key, (kept ? [findingId, ...current] : current).slice(0, MAX_KEPT))
+    return updateRecords(async () => {
+      const key = `kept/${workspaceKey(workspaceId)}`
+      const current = (await this.list<string>(key)).filter((id) => id !== findingId)
+      await this.write(key, (kept ? [findingId, ...current] : current).slice(0, MAX_KEPT))
+    })
   }
 
   // Adherence -----------------------------------------------------------------
@@ -206,21 +238,25 @@ export class GovernanceStore {
   }
 
   async setFalseMatch(sampleKey: string, falseMatch: boolean): Promise<void> {
-    const current = (await this.list<string>("labels/false-match")).filter(
-      (key) => key !== sampleKey
-    )
-    await this.write(
-      "labels/false-match",
-      (falseMatch ? [sampleKey, ...current] : current).slice(0, MAX_LABELS)
-    )
+    return updateRecords(async () => {
+      const current = (await this.list<string>("labels/false-match")).filter(
+        (key) => key !== sampleKey
+      )
+      await this.write(
+        "labels/false-match",
+        (falseMatch ? [sampleKey, ...current] : current).slice(0, MAX_LABELS)
+      )
+    })
   }
 
   async clearFalseMatches(checkId: string): Promise<void> {
-    const current = await this.list<string>("labels/false-match")
-    await this.write(
-      "labels/false-match",
-      current.filter((key) => !key.startsWith(`${checkId}|`))
-    )
+    return updateRecords(async () => {
+      const current = await this.list<string>("labels/false-match")
+      await this.write(
+        "labels/false-match",
+        current.filter((key) => !key.startsWith(`${checkId}|`))
+      )
+    })
   }
 
   // Enforcement ----------------------------------------------------------------
@@ -241,8 +277,13 @@ export class GovernanceStore {
   }
 
   async recordApplied(change: AppliedChange): Promise<void> {
-    const current = await this.appliedChanges()
-    await this.write("applied", [change, ...current].slice(0, MAX_APPLIED))
+    return updateRecords(async () => {
+      const current = await this.appliedChanges()
+      await this.write(
+        "applied",
+        [change, ...current.filter((row) => row.id !== change.id)].slice(0, MAX_APPLIED)
+      )
+    })
   }
 
   async evalRecords(): Promise<EvalRecord[]> {
@@ -250,8 +291,10 @@ export class GovernanceStore {
   }
 
   async recordEval(record: EvalRecord): Promise<void> {
-    const current = await this.evalRecords()
-    await this.write("evals", [record, ...current].slice(0, MAX_EVAL_RECORDS))
+    return updateRecords(async () => {
+      const current = await this.evalRecords()
+      await this.write("evals", [record, ...current].slice(0, MAX_EVAL_RECORDS))
+    })
   }
 
   // Meta -----------------------------------------------------------------------
@@ -271,7 +314,9 @@ export class GovernanceStore {
   }
 
   async markAudited(workspaceId: string | null): Promise<void> {
-    const current = (await this.auditedWorkspaces()).filter((id) => id !== workspaceId)
-    await this.write("meta/audited-workspaces", [workspaceId, ...current].slice(0, 20))
+    return updateRecords(async () => {
+      const current = (await this.auditedWorkspaces()).filter((id) => id !== workspaceId)
+      await this.write("meta/audited-workspaces", [workspaceId, ...current].slice(0, 20))
+    })
   }
 }

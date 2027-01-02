@@ -190,6 +190,58 @@ describe("GovernanceRuntime audit", () => {
     expect(runtime.getStatus()).toMatchObject({ error: { kind: "audit", message: "boom" } })
   })
 
+  it("drops both halves when rechecking only the destination", async () => {
+    const { host, texts, chatAnswer } = fixture()
+    chatAnswer.value = JSON.stringify({
+      findings: [
+        {
+          pattern: "fossil",
+          startLine: 2,
+          evidence: "See `lib/gone.ts`.",
+          reason: "Gone.",
+          confidence: "high",
+          action: "remove",
+        },
+      ],
+    })
+    const target = "instruction-file:/r/AGENTS.md"
+    texts[target] = "# Other"
+    const runtime = new GovernanceRuntime(host)
+    const run = await runtime.audit("w")
+    const finding = run.findings.find(
+      (row) =>
+        row.location.surfaceKey === CLAUDE_KEY && run.hunks.some((h) => h.findingId === row.id)
+    )!
+    chatAnswer.value = JSON.stringify({ findings: [] })
+    const h = run.hunks.find((row) => row.findingId === finding.id)!
+    await runtime.store.saveRun({
+      ...run,
+      findings: [{ ...finding, action: "move", moveTo: target }],
+      hunks: [h, { ...h, surfaceKey: target, before: [], after: h.before }],
+    })
+    const merged = await runtime.audit("w", [target])
+    expect(merged.findings.map((row) => row.id)).not.toContain(finding.id)
+    expect(merged.hunks.map((row) => row.findingId)).not.toContain(finding.id)
+  })
+
+  it("deduplicates journal retries without repeating unrelated changes", async () => {
+    const { host } = fixture()
+    const runtime = new GovernanceRuntime(host)
+    const change = {
+      id: "attempt",
+      at: 1,
+      workspaceId: "w",
+      surfaceKey: "a",
+      resultKey: "a",
+      surfaceName: "a",
+      findingIds: ["fix"],
+      hunks: 1,
+    }
+    await runtime.recordApplied(change)
+    await runtime.recordApplied(change)
+    expect(await runtime.store.appliedChanges()).toEqual([change])
+  })
+
   it("merges a partial re-audit into the stored run", async () => {
     const { host, texts } = fixture()
     texts["instruction-file:/r/AGENTS.md"] = "- See `docs/missing.md`."
@@ -254,6 +306,12 @@ describe("GovernanceRuntime audit", () => {
     const run = await runtime.audit("w")
     const fossil = run.findings.find((finding) => finding.pattern === "fossil")!
     chatAnswer.value = '{"findings":[]}'
+    await runtime.setKept("w", fossil.id, true)
+    expect(await runtime.apply("w", new Set([fossil.id]))).toEqual([])
+    expect(agentConfig.applyEdit).not.toHaveBeenCalled()
+    await runtime.setKept("w", fossil.id, false)
+    await expect(runtime.apply("w", new Set([fossil.id]), "superseded")).rejects.toThrow()
+    expect(agentConfig.applyEdit).not.toHaveBeenCalled()
     const results = await runtime.apply("w", new Set([fossil.id]))
     expect(results).toEqual([
       expect.objectContaining({ surfaceKey: CLAUDE_KEY, status: "applied" }),

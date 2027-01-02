@@ -6,6 +6,7 @@ import {
   MAX_EVIDENCE_CHARS,
   MAX_FINDINGS,
   MAX_HISTORY,
+  MAX_HUNKS,
   RecordTooLargeError,
   workspaceKey,
   type StorageLike,
@@ -163,4 +164,51 @@ describe("GovernanceStore", () => {
       hygiene: 0,
     })
   })
+})
+
+it.each([MAX_HUNKS - 2, MAX_HUNKS - 1, MAX_HUNKS])(
+  "keeps both move hunks or neither after %i earlier edits",
+  (count) => {
+    const entries = Array.from({ length: count }, (_, index) => finding(String(index)))
+    const input = run([...entries, finding("move", { action: "move", moveTo: "target" })])
+    input.hunks.push({ ...input.hunks.at(-1)!, surfaceKey: "target", before: [], after: ["x"] })
+    const compact = compactRun(input)
+    expect(compact.hunks.filter((item) => item.findingId === "move")).toHaveLength(
+      count + 2 > MAX_HUNKS ? 0 : 2
+    )
+    if (count + 2 > MAX_HUNKS) expect(compact.notes).toContain("hunks-capped:2")
+  }
+)
+
+it("merges concurrent decisions, history and receipts from different panels", async () => {
+  const storage = memory()
+  const first = new GovernanceStore(storage)
+  const second = new GovernanceStore(storage)
+  const change = {
+    at: 5,
+    workspaceId: "w",
+    surfaceKey: "a",
+    resultKey: "a",
+    surfaceName: "A",
+    findingIds: ["mv"],
+    hunks: 1,
+  }
+  await Promise.all([
+    first.setKept("w", "x", true),
+    second.setKept("w", "y", true),
+    first.recordApplied({ ...change, id: "t1" }),
+    second.recordApplied({ ...change, id: "t2" }),
+    first.saveRun({ ...run([]), id: "r1" }),
+    second.saveRun({ ...run([]), id: "r2" }),
+    first.setFalseMatch("a|1", true),
+    second.setFalseMatch("b|2", true),
+    first.markAudited("w"),
+    second.markAudited("other"),
+  ])
+  expect(await first.keptFindings("w")).toEqual(new Set(["x", "y"]))
+  expect((await second.appliedChanges()).map((row) => row.id).sort()).toEqual(["t1", "t2"])
+  expect((await first.history("w")).map((row) => row.runId).sort()).toEqual(["r1", "r2"])
+  expect((await first.history("w"))[0]?.runId).toBe((await first.latestRun("w"))?.id)
+  expect(await second.falseMatches()).toEqual(new Set(["a|1", "b|2"]))
+  expect((await second.auditedWorkspaces()).sort()).toEqual(["other", "w"])
 })
