@@ -405,6 +405,9 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
 
     const exported = await runtime.exportToWorkspaceArtifact(imported.session.id, "en")
     expect(exported.artifactId).toBe("ws_art_1")
+    const [options] = host.createArtifactMock.mock.calls[0]
+    expect(options.signal).toBe(host.ctx.lifecycle.signal)
+    expect(options).not.toHaveProperty("sessionId")
     expect(exported.session.workspaceArtifactId).toBe("ws_art_1")
 
     // Active Feishu bot session supports deadline extension & gated VC reaction.

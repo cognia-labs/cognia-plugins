@@ -146,3 +146,23 @@ describe("export: speaker analytics, markdown dossier, workspace artifact export
     expect(host.openArtifactMock).toHaveBeenCalledWith("ws_art_1")
   })
 })
+
+it("cancels a workspace export before committing or opening when the plugin stops", async () => {
+  const host = createFakeMeetingHost()
+  const controller = new AbortController()
+  Object.assign(host.ctx.lifecycle, { signal: controller.signal })
+  host.createArtifactMock.mockImplementation(async ({ signal }: { signal?: AbortSignal }) => {
+    await Promise.resolve()
+    controller.abort()
+    signal?.throwIfAborted()
+    return "unexpected"
+  })
+  await expect(
+    saveMeetingToWorkspaceArtifact(host.ctx, { session, segments, artifacts })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(host.openArtifactMock).not.toHaveBeenCalled()
+  await expect(
+    saveMeetingToWorkspaceArtifact(host.ctx, { session, segments, artifacts })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(host.createArtifactMock).toHaveBeenCalledTimes(1)
+})

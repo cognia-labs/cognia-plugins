@@ -169,7 +169,7 @@ export function formatMeetingMarkdown(args: {
  * Save a formatted meeting dossier into Cognia's Workspace Artifact dock via `ctx.artifact`.
  */
 export async function saveMeetingToWorkspaceArtifact(
-  ctx: Pick<PluginContext, "artifact">,
+  ctx: Pick<PluginContext, "artifact" | "lifecycle">,
   args: {
     session: MeetingSession
     segments: readonly TranscriptSegment[]
@@ -177,16 +177,20 @@ export async function saveMeetingToWorkspaceArtifact(
     locale?: "en" | "zh-CN"
   }
 ): Promise<string> {
+  const { signal } = ctx.lifecycle
+  signal.throwIfAborted()
   const markdown = formatMeetingMarkdown(args)
   const title = `${args.session.ref.topic ?? args.session.ref.number ?? args.session.id} — Meeting Dossier`
-  const artifactId = await ctx.artifact.createArtifact({
+  const options = {
     title,
     content: markdown,
     language: "markdown",
     type: "document",
     kind: "cognia-meetings/dossier",
+    signal,
     schemaVersion: 1,
-  })
-  ctx.artifact.openArtifact(artifactId)
+  } as const
+  const artifactId = await ctx.artifact.createArtifact(options)
+  if (!signal.aborted) ctx.artifact.openArtifact(artifactId)
   return artifactId
 }

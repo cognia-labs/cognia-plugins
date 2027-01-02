@@ -3,7 +3,7 @@
   "name": "Meetings",
   "icon": "assets/icon.png",
   "nameKey": "manifest.name",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Governed Feishu AI bot text attendance, private transcript summaries, and multi-platform personal meeting entry.",
   "descriptionKey": "manifest.description",
   "type": "frontend",

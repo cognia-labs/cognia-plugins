@@ -1760,6 +1760,7 @@ export class MeetingRuntime {
       this.store.listSegments(sessionId),
       this.store.listArtifacts(sessionId),
     ])
+    this.assertNotDisposed()
     const artifactId = await saveMeetingToWorkspaceArtifact(this.ctx, {
       session,
       segments,
