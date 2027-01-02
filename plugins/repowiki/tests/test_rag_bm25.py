@@ -115,7 +115,7 @@ def test_remove_file_clears_chunks_and_keeps_alignment():
     assert len(rag.chunks) == len(rag._tf_vectors) == len(rag._chunk_lens)
     # b.py is gone from both the chunk list and the file map.
     assert all(c.file_path != "b.py" for c in rag.chunks)
-    assert "b.py" not in rag._file_to_chunks
+    assert ("code", "b.py") not in rag._file_to_chunks
     # a.py still searchable.
     hits = rag.retrieve("alpha", top_k=5)
     assert hits and hits[0].file_path == "a.py"
@@ -202,8 +202,8 @@ def test_index_wiki_pages_drops_pages_that_disappeared():
 
     rag.index_wiki_pages([_P("a", "# A\nalpha\n")])
 
-    assert "wiki/b.md" not in rag._file_sha
-    assert "wiki/b.md" not in rag._file_to_chunks
+    assert ("wiki", "wiki/b.md") not in rag._file_sha
+    assert ("wiki", "wiki/b.md") not in rag._file_to_chunks
     assert all(c.file_path != "wiki/b.md" for c in rag.chunks)
 
 
@@ -216,7 +216,7 @@ def test_remove_files_drops_several_paths_in_one_pass():
     rag.remove_files({"b.py", "c.py"})
 
     assert {c.file_path for c in rag.chunks} == {"a.py"}
-    assert set(rag._file_sha) == {"a.py"}
+    assert set(rag._file_sha) == {("code", "a.py")}
     # Index-aligned arrays all shrank together.
     assert (
         len(rag.chunks)

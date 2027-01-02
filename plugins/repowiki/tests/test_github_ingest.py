@@ -40,6 +40,7 @@ class FakeHost(HostBridge):
     def __init__(self, *, entries=None, truncated=False, skipped=0, root="/cache/owner/repo"):
         self.acquired: list[dict] = []
         self.walked: list[dict] = []
+        self.released: list[dict] = []
         self._entries = entries if entries is not None else ["README.md"]
         self._truncated = truncated
         self._skipped = skipped
@@ -53,6 +54,10 @@ class FakeHost(HostBridge):
             "ephemeral": True,
             "remote": {"host": "github.com", "owner": "owner", "repo": "repo"},
         }
+
+    async def workspace_release(self, handle):
+        self.released.append(handle)
+        return True
 
     async def workspace_walk(self, handle, options):
         self.walked.append({"handle": handle, "options": options})
@@ -83,6 +88,7 @@ async def test_the_host_is_asked_for_the_canonical_clone_url(monkeypatch):
     result = await github.ingest_github("owner/repo")
 
     assert result is expected
+    assert host.released == [host.walked[0]["handle"]]
     assert host.acquired == [{"kind": "git-url", "url": "https://github.com/owner/repo.git"}]
 
 
@@ -136,3 +142,14 @@ async def test_an_unparsable_source_never_reaches_the_host():
     with pytest.raises(ValueError):
         await github.ingest_github("file:///tmp/repo")
     assert host.acquired == []
+
+async def test_direct_ingest_releases_a_failed_checkout(monkeypatch):
+    host = set_host(FakeHost())
+
+    def interrupted(*args, **kwargs):
+        raise ValueError("interrupted")
+
+    monkeypatch.setattr(github, "ingest_handle", interrupted)
+    with pytest.raises(ValueError, match="interrupted"):
+        await github.ingest_github("owner/repo")
+    assert host.released == [host.walked[0]["handle"]]

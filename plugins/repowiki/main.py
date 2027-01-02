@@ -19,13 +19,16 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from collections import defaultdict
+from contextlib import AsyncExitStack, asynccontextmanager
 from fnmatch import fnmatch
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 from repowiki.config import Config
-from repowiki.core.rag import format_context, format_context_grouped
+from repowiki.core.rag import SimpleRAG, format_context, format_context_grouped
 from repowiki.core.rag_store import RagStore
 from repowiki.core.wiki_builder import SidebarItem, WikiPage
 from repowiki.core.wiki_store import WikiStore
@@ -70,7 +73,48 @@ logger = logging.getLogger(__name__)
 #: hold no file contents (``project=None``) — only live scans do, which is
 #: what keeps this bounded by repositories rather than by bytes.
 _SCANS: dict[str, ScanResult] = {}
-_INDEXES: dict[str, object] = {}
+_INDEXES: dict[str, SimpleRAG] = {}
+_INDEX_SETTINGS_VERSION = 0
+_WRITERS: dict[str, set[asyncio.Task]] = defaultdict(set)
+_PROJECT_LOCKS: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+@asynccontextmanager
+async def _project_writer(project_id: str):
+    task = asyncio.current_task()
+    _WRITERS[project_id].add(task)
+    try:
+        async with _PROJECT_LOCKS[project_id]:
+            yield
+    finally:
+        _WRITERS[project_id].discard(task)
+        if not _WRITERS[project_id]:
+            del _WRITERS[project_id]
+
+
+async def _save_scan(result: ScanResult, rag: SimpleRAG) -> None:
+    """Commit a generation by switching the snapshot after its index is readable."""
+    project_id = result.project_id
+    result.index_generation = uuid4().hex
+    try:
+        async with AsyncExitStack() as closing:
+            indexes = RagStore()
+            wiki = WikiStore()
+            closing.push_async_callback(indexes.close)
+            closing.push_async_callback(wiki.close)
+            await indexes.init()
+            await wiki.init()
+            await indexes.save(result.index_key, rag)
+            await wiki.save(result)
+            try:
+                await indexes.discard_generations(project_id, keep=result.index_key)
+            except Exception as exc:
+                logger.warning("Old search index cleanup failed for %s: %s", project_id, exc)
+    except Exception as exc:
+        result.index_generation = ""
+        result.warnings.append("Could not save this scan. Its wiki and index are available in memory only.")
+        logger.warning("Could not persist wiki and index for %s: %s", project_id, exc)
+
 
 
 #: App locale -> the language the prompts ask the model to write in. The
@@ -203,10 +247,18 @@ async def _rehydrate_scans() -> None:
 
 
 def on_config_updated(config: dict) -> None:
-    # Tuning knobs are read per call, so nothing to invalidate — except a RAG
-    # index built with different chunk sizes, which would answer with chunks
-    # the new settings would never have produced.
+    global _INDEX_SETTINGS_VERSION
+    _INDEX_SETTINGS_VERSION += 1
     _INDEXES.clear()
+
+
+async def _retire_scan(result: ScanResult | None) -> None:
+    if result is None or result.project is None or not result.handle.ephemeral:
+        return
+    try:
+        await release_workspace(result.handle)
+    except Exception as exc:
+        logger.info("release_workspace failed for %s: %s", result.project_id, exc)
 
 
 async def on_shutdown() -> None:
@@ -214,18 +266,20 @@ async def on_shutdown() -> None:
     global _PROMPTS_LOCALE
     # A panel rescan still running would write into stores this is about to
     # abandon; cancel it rather than let it outlive the plugin.
-    for task in list(_RESCANS.values()):
+    tasks = set(_RESCANS.values()).union(*_WRITERS.values())
+    for task in tasks:
         task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _PROJECT_LOCKS.clear()
     _RESCANS.clear()
     _RESCAN_ERRORS.clear()
-    for result in list(_SCANS.values()):
-        if result.handle.ephemeral:
-            try:
-                await release_workspace(result.handle)
-            except Exception:  # noqa: BLE001 — shutdown is best-effort
-                pass
+    retired = list(_SCANS.values())
     _SCANS.clear()
+    for result in retired:
+        await _retire_scan(result)
     _INDEXES.clear()
+    _FRESHNESS.clear()
     # The host drops the plugin's prompt slots with the plugin.
     _PROMPTS_LOCALE = None
     forget_registered_prompts()
@@ -333,37 +387,27 @@ async def repowiki_scan(
         excluded_dirs=scope.get("excludedDirs"),
         excluded_files=scope.get("excludedFiles"),
     )
-    result = await scan(
-        source, config=cfg, since=since, on_progress=report, path_filter=path_filter
-    )
-    # Kept with the wiki (and its snapshot) so the panel's Rescan reads the
-    # same files this scan did, not the whole repository.
-    result.scope = scope
-    _SCANS[result.project_id] = result
-    _INDEXES.pop(result.project_id, None)
-    _FRESHNESS.pop(result.project_id, None)
-
-    # The scan is the only moment file contents exist, so it is also the only
-    # moment the durable copies can be written: the wiki snapshot and the RAG
-    # index are what a later session's rehydrated scan answers from. A store
-    # that fails must not fail the scan — the wiki still works in-session.
-    try:
-        store = WikiStore()
-        await store.init()
-        try:
-            await store.save(result)
-        finally:
-            await store.close()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("wiki snapshot save failed for %s: %s", result.project_id, exc)
-    try:
-        _INDEXES[result.project_id] = await build_index(
-            result, config=cfg, on_progress=report
+    project_id = project_id_for(source)
+    async with _project_writer(project_id):
+        prior = _SCANS.get(project_id)
+        result = await scan(
+            source, config=cfg, since=since, on_progress=report, path_filter=path_filter
         )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("search index build failed for %s: %s", result.project_id, exc)
-        _INDEXES.pop(result.project_id, None)
-    return result.to_summary()
+        result.scope = scope
+        _SCANS[project_id] = result
+        _INDEXES.pop(project_id, None)
+        _FRESHNESS.pop(project_id, None)
+        result.index_generation = prior.index_generation if prior else ""
+        await _retire_scan(prior)
+        try:
+            rag = await _ensure_index(result, _config(), on_progress=report)
+        except Exception as exc:
+            result.index_generation = ""
+            result.warnings.append("Search indexing failed. This wiki is available in memory only.")
+            logger.warning("Search index build failed for %s: %s", project_id, exc)
+        else:
+            await _save_scan(result, rag)
+        return result.to_summary()
 
 
 def _scan_scope(**rules: list | None) -> dict[str, list[str]]:
@@ -376,13 +420,25 @@ def _scan_scope(**rules: list | None) -> dict[str, list[str]]:
     return scope
 
 
-async def _ensure_index(result: ScanResult, cfg: Config):
-    """The retrieval index for a scan — built at scan time, then reused."""
-    rag = _INDEXES.get(result.project_id)
-    if rag is None:
-        rag = await build_index(result, config=cfg)
-        _INDEXES[result.project_id] = rag
-    return rag
+async def _ensure_index(
+    result: ScanResult, cfg: Config, *, on_progress: Callable[[str], None] | None = None
+) -> SimpleRAG:
+    """Publish only an index built under the settings still in effect."""
+    while result.project_id not in _INDEXES:
+        if result.project is None and not result.index_generation:
+            raise ValueError("No persisted index with a matching generation. Run repowiki_scan to rebuild it")
+        version = _INDEX_SETTINGS_VERSION
+        rag = await build_index(
+            result, config=cfg, persist=False, reuse=bool(result.index_generation),
+            on_progress=on_progress,
+        )
+        if _SCANS.get(result.project_id) is not result:
+            raise ValueError("The wiki changed during lookup. Reopen the project.")
+        if version == _INDEX_SETTINGS_VERSION:
+            _INDEXES[result.project_id] = rag
+        else:
+            cfg = _config()
+    return _INDEXES[result.project_id]
 
 
 def _citations(chunks) -> list[dict]:
@@ -461,12 +517,12 @@ async def _expand_query(question: str, llm: LLMClient) -> str:
 
 def _merge_chunks(primary: list, extra: list, limit: int) -> list:
     """Two retrieval passes, deduplicated, primary hits ranked first."""
-    seen = {(c.file_path, c.line_start) for c in primary}
+    seen = {(c.kind, c.file_path, c.line_start) for c in primary}
     merged = list(primary)
     for chunk in extra:
-        if (chunk.file_path, chunk.line_start) not in seen:
+        if (chunk.kind, chunk.file_path, chunk.line_start) not in seen:
             merged.append(chunk)
-            seen.add((chunk.file_path, chunk.line_start))
+            seen.add((chunk.kind, chunk.file_path, chunk.line_start))
     return merged[:limit]
 
 
@@ -480,7 +536,8 @@ def _verify_codemap_citations(codemap: dict, chunks: list) -> int:
     """
     by_file: dict[str, list[str]] = {}
     for chunk in chunks:
-        by_file.setdefault(chunk.file_path, []).append(chunk.content)
+        if chunk.kind == "code":
+            by_file.setdefault(chunk.file_path, []).append(chunk.content)
     dropped = 0
     for section in codemap.get("sections") or []:
         if not isinstance(section, dict):
@@ -923,16 +980,13 @@ async def repowiki_codemap(
         dropped += _verify_codemap_citations(codemap, chunks)
 
     freshness = await _refresh_freshness(projectId)
-    page_id = _add_codemap_page(result, question, codemap)
-    try:
-        store = WikiStore()
-        await store.init()
-        try:
-            await store.save(result)
-        finally:
-            await store.close()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("codemap page save failed for %s: %s", projectId, exc)
+    async with _project_writer(projectId):
+        if _SCANS.get(projectId) is not result:
+            raise ValueError("The wiki changed while drafting this codemap. Reopen the project.")
+        page_id = _add_codemap_page(result, question, codemap)
+        if cfg.rag_index_wiki:
+            await asyncio.to_thread(rag.index_wiki_pages, result.wiki.pages)
+        await _save_scan(result, rag)
     # A panel already open on this project jumps straight to the new page.
     for surface_id, state in _PANEL_STATE.items():
         if state.get("projectId") == projectId:
@@ -948,6 +1002,7 @@ async def repowiki_codemap(
         "codemap": codemap,
         "pageId": page_id,
         "droppedCitations": dropped,
+        "warnings": result.warnings,
         "citations": _citations(chunks),
         "usage": {
             "inputTokens": llm.total_input_tokens,
@@ -1035,38 +1090,37 @@ def repowiki_list() -> dict:
     parameters={"projectId": {"type": "string", "required": True}},
 )
 async def repowiki_delete(projectId: str) -> dict:
-    # A panel rescan still running would re-register the project, and rewrite
-    # its snapshot and index, after this delete. Stop it and let it unwind first.
+    writers = set(_WRITERS.get(projectId, ()))
     rescan = _RESCANS.pop(projectId, None)
     if rescan is not None:
-        rescan.cancel()
-        await asyncio.gather(rescan, return_exceptions=True)
-    _RESCAN_ERRORS.pop(projectId, None)
-    result = _SCANS.pop(projectId, None)
-    _INDEXES.pop(projectId, None)
-    _FRESHNESS.pop(projectId, None)
+        writers.add(rescan)
+    for task in writers:
+        task.cancel()
+    if writers:
+        await asyncio.gather(*writers, return_exceptions=True)
+    async with _PROJECT_LOCKS[projectId]:
+        _RESCAN_ERRORS.pop(projectId, None)
+        result = _SCANS.pop(projectId, None)
+        _INDEXES.pop(projectId, None)
+        _FRESHNESS.pop(projectId, None)
 
-    if result is not None and result.handle.ephemeral:
+        await _retire_scan(result)
+
+        # The analyzer cache is content-keyed and shared across projects, so a
+        # delete cannot attribute rows — it is deliberately left alone.
+        store = WikiStore()
+        await store.init()
         try:
-            await release_workspace(result.handle)
-        except Exception as exc:  # noqa: BLE001 — delete must not fail on cleanup
-            logger.info("release_workspace failed for %s: %s", projectId, exc)
-
-    # The analyzer cache is content-keyed and shared across projects, so a
-    # delete cannot attribute rows — it is deliberately left alone.
-    store = WikiStore()
-    await store.init()
-    try:
-        await store.delete(projectId)
-    finally:
-        await store.close()
-    rag_store = RagStore()
-    await rag_store.init()
-    try:
-        await rag_store.delete_project(projectId)
-    finally:
-        await rag_store.close()
-    return {"projectId": projectId, "deleted": result is not None}
+            await store.delete(projectId)
+        finally:
+            await store.close()
+        rag_store = RagStore()
+        await rag_store.init()
+        try:
+            await rag_store.discard_generations(projectId)
+        finally:
+            await rag_store.close()
+        return {"projectId": projectId, "deleted": result is not None}
 
 
 @tool(
@@ -1146,7 +1200,7 @@ async def repowiki_status(projectId: str = "") -> dict:
         store = RagStore()
         await store.init()
         try:
-            persisted = await store.project_stats(projectId)
+            persisted = await store.project_stats(result.index_key) if result.index_generation else None
         finally:
             await store.close()
         if persisted:
@@ -1289,7 +1343,7 @@ async def repowiki_file_chunks(projectId: str = "", path: str = "") -> dict:
     rag = await _ensure_index(result, cfg)
 
     path = _norm_repo_path(path)
-    indices = rag._file_to_chunks.get(path)
+    indices = rag._file_to_chunks.get(("code", path))
     if not indices:
         near = _known_paths_with_name(result, PurePosixPath(path).name)
         hint = f" Did you mean: {', '.join(near)}?" if near else ""
@@ -1364,6 +1418,8 @@ async def _refresh_freshness(project_id: str) -> dict | None:
         _FRESHNESS.pop(project_id, None)
         return None
     summary = (await staleness(result)).to_summary()
+    if _SCANS.get(project_id) is not result:
+        return None
     _FRESHNESS[project_id] = summary
     return summary
 

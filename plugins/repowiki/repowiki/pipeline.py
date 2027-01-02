@@ -32,6 +32,7 @@ from repowiki.host import (
     WorkspaceHandle,
     acquire_workspace,
     changed_since,
+    finish_workspace_io,
     get_host,
     release_workspace,
 )
@@ -81,6 +82,13 @@ class ScanResult:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
+    index_generation: str = ""
+
+    @property
+    def index_key(self) -> str:
+        if self.index_generation:
+            return f"{self.project_id}:{self.index_generation}"
+        return self.project_id
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -232,11 +240,13 @@ async def _scan_acquired(
     report("Reading files")
     # Up to max_files of synchronous disk IO / regex passes — run it off the
     # event loop so the host can keep answering other calls while a scan runs.
-    project = await asyncio.to_thread(
-        ingest_handle,
-        handle,
-        max_file_size=cfg.max_file_size,
-        max_files=cfg.max_files,
+    project = await finish_workspace_io(
+        asyncio.to_thread(
+            ingest_handle,
+            handle,
+            max_file_size=cfg.max_file_size,
+            max_files=cfg.max_files,
+        )
     )
 
     report("Building the dependency graph")
@@ -314,6 +324,7 @@ async def build_index(
     *,
     config: Config | None = None,
     reuse: bool = True,
+    persist: bool = True,
     on_progress: ProgressFn | None = None,
 ) -> SimpleRAG:
     """Return a retrieval index for the scan, reusing the saved one when valid.
@@ -324,9 +335,16 @@ async def build_index(
     """
     cfg = config or Config()
     store = RagStore()
-    await store.init()
     try:
-        rag = await store.load(result.project_id) if reuse else None
+        if persist or reuse:
+            await store.init()
+        rag = await store.load(result.index_key) if reuse else None
+        if rag and (
+            rag.max_chunk_lines != cfg.rag_chunk_max_lines
+            or rag.soft_chunk_lines != cfg.rag_chunk_soft_lines
+            or rag.overlap_lines != cfg.rag_chunk_overlap_lines
+        ):
+            rag = None
         fresh = rag is None
         saved_sha: dict[str, str] | None = None
         if fresh:
@@ -357,8 +375,9 @@ async def build_index(
                 # file was deleted" and wipe the persisted index.
                 await asyncio.to_thread(rag.sync_project, result.project)
 
-        if cfg.rag_index_wiki:
-            await asyncio.to_thread(rag.index_wiki_pages, result.wiki.pages)
+        rag._k1 = cfg.rag_bm25_k1
+        rag._b = cfg.rag_bm25_b
+        await asyncio.to_thread(rag.index_wiki_pages, result.wiki.pages if cfg.rag_index_wiki else [])
 
         embedded = 0
         if cfg.rag_semantic:
@@ -368,8 +387,8 @@ async def build_index(
                     "embedded %d chunk(s) for %s", embedded, result.project_id
                 )
 
-        if fresh or embedded or rag._file_sha != saved_sha:
-            await store.save(result.project_id, rag)
+        if persist and (fresh or embedded or rag._file_sha != saved_sha):
+            await store.save(result.index_key, rag)
     finally:
         await store.close()
     return rag

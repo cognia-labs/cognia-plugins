@@ -122,9 +122,8 @@ async def test_status_reports_absent_persisted_and_ready_indexes(tmp_path):
     assert out["live"] is True
     assert out["pageCount"] == 2
 
-    # build_index persists as it builds — moving the index out of memory
-    # leaves the on-disk snapshot behind.
     rag = await main._ensure_index(result, main._config())
+    await main._save_scan(result, rag)
     main._INDEXES.clear()
     out = await main.repowiki_status("deadbeef")
     assert out["index"]["state"] == "persisted"

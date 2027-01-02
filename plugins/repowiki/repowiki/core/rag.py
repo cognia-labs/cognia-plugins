@@ -162,8 +162,8 @@ class SimpleRAG:
         # Incremental bookkeeping: which chunk indices belong to each file
         # and the content hash we indexed last (so callers can skip files
         # that didn't change).
-        self._file_to_chunks: dict[str, list[int]] = {}
-        self._file_sha: dict[str, str] = {}
+        self._file_to_chunks: dict[tuple[str, str], list[int]] = {}
+        self._file_sha: dict[tuple[str, str], str] = {}
 
     # ---------- bulk + incremental indexing ----------
 
@@ -199,7 +199,7 @@ class SimpleRAG:
     def sync_project(self, project: ProjectContext) -> None:
         """Incrementally synchronize code chunks with the current project."""
         prior_code_paths = {
-            path for path in self._file_sha if not path.startswith("wiki/")
+            path for kind, path in self._file_sha if kind == "code"
         }
         seen: set[str] = set()
         for file in project.files:
@@ -208,7 +208,7 @@ class SimpleRAG:
                 continue
             seen.add(file.path)
             sha = _fast_sha(text)
-            if self._file_sha.get(file.path) != sha:
+            if self._file_sha.get(("code", file.path)) != sha:
                 self.upsert_file(
                     file.path,
                     sha=sha,
@@ -237,8 +237,9 @@ class SimpleRAG:
         to defer the global IDF/avgdl recompute (useful when upserting
         many files in a row).
         """
-        if path in self._file_to_chunks:
-            self.remove_file(path, rebuild=False)
+        key = (kind, path)
+        if key in self._file_to_chunks:
+            self.remove_files([path], kind=kind, rebuild=False)
 
         new_chunks = _chunk_for_kind(
             text,
@@ -250,7 +251,7 @@ class SimpleRAG:
             overlap_lines=self.overlap_lines,
         )
         if not new_chunks:
-            self._file_sha[path] = sha
+            self._file_sha[key] = sha
             return
 
         indices: list[int] = []
@@ -267,8 +268,8 @@ class SimpleRAG:
         # retrieve rebuilds rather than silently missing them.
         self._postings = None
 
-        self._file_to_chunks[path] = indices
-        self._file_sha[path] = sha
+        self._file_to_chunks[key] = indices
+        self._file_sha[key] = sha
 
         if rebuild:
             self.rebuild_global()
@@ -277,7 +278,7 @@ class SimpleRAG:
         """drop every chunk that belongs to ``path``."""
         self.remove_files([path], rebuild=rebuild)
 
-    def remove_files(self, paths, *, rebuild: bool = True) -> None:
+    def remove_files(self, paths, *, kind: str = "code", rebuild: bool = True) -> None:
         """drop every chunk that belongs to any of ``paths`` in one pass.
 
         Removing one path at a time rebuilds the whole chunk array per
@@ -291,8 +292,8 @@ class SimpleRAG:
         """
         drop: set[int] = set()
         for path in paths:
-            indices = self._file_to_chunks.pop(path, None)
-            self._file_sha.pop(path, None)
+            indices = self._file_to_chunks.pop((kind, path), None)
+            self._file_sha.pop((kind, path), None)
             if indices:
                 drop.update(indices)
         if drop:
@@ -558,15 +559,15 @@ class SimpleRAG:
 
         stale = [
             path
-            for path in self._file_sha
-            if path.startswith("wiki/") and path not in wanted
+            for kind, path in self._file_sha
+            if kind == "wiki" and path not in wanted
         ]
         if stale:
-            self.remove_files(stale, rebuild=False)
+            self.remove_files(stale, kind="wiki", rebuild=False)
 
         dirty = bool(stale)
         for virtual_path, (content, sha) in wanted.items():
-            if self._file_sha.get(virtual_path) == sha:
+            if self._file_sha.get(("wiki", virtual_path)) == sha:
                 continue
             self.upsert_file(
                 virtual_path,
@@ -624,8 +625,9 @@ def format_context(chunks: list[Chunk]) -> str:
         return "(no relevant code found in this repository)"
     blocks = []
     for c in chunks:
+        label = f"Generated wiki: {c.file_path}" if c.kind == "wiki" else c.file_path
         blocks.append(
-            f"### {c.file_path} (lines {c.line_start}-{c.line_end})\n```\n{c.content}\n```"
+            f"### {label} (lines {c.line_start}-{c.line_end})\n```\n{c.content}\n```"
         )
     return "\n\n".join(blocks)
 
@@ -640,15 +642,16 @@ def format_context_grouped(chunks: list[Chunk]) -> str:
     """
     if not chunks:
         return "(no relevant code found in this repository)"
-    by_file: dict[str, list[Chunk]] = {}
+    by_file: dict[tuple[str, str], list[Chunk]] = {}
     for chunk in chunks:
-        by_file.setdefault(chunk.file_path, []).append(chunk)
+        by_file.setdefault((chunk.kind, chunk.file_path), []).append(chunk)
     parts = []
-    for path, group in by_file.items():
+    for (kind, path), group in by_file.items():
         body = "\n\n".join(
             f"[lines {c.line_start}-{c.line_end}]\n{c.content}" for c in group
         )
-        parts.append(f"## File Path: {path}\n\n{body}")
+        label = "Generated wiki" if kind == "wiki" else "File Path"
+        parts.append(f"## {label}: {path}\n\n{body}")
     return ("\n\n" + "-" * 10 + "\n\n").join(parts)
 
 

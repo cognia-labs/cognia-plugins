@@ -71,6 +71,7 @@ def _snapshot_of(result: ScanResult) -> dict:
     handle = result.handle
     return {
         "source": result.source,
+        "indexGeneration": result.index_generation,
         "handle": {
             "root": handle.root,
             "origin": handle.origin,
@@ -152,6 +153,7 @@ def _result_from_snapshot(project_id: str, data: dict) -> ScanResult:
         handle=handle,
         project=None,
         source=str(data.get("source") or ""),
+        index_generation=str(data.get("indexGeneration") or ""),
         map_entries=[e for e in data.get("mapEntries") or [] if isinstance(e, dict)],
         graph=_graph_from_snapshot(data.get("graph")),
         file_count=int(data.get("fileCount") or 0),
@@ -200,10 +202,13 @@ class WikiStore:
         if not self._db:
             return
         snapshot = json.dumps(_snapshot_of(result), ensure_ascii=False)
-        await self._db.execute(
-            "INSERT OR REPLACE INTO wiki_projects "
+        cursor = await self._db.execute(
+            "INSERT INTO wiki_projects "
             "(project_id, schema_version, source, scanned_at, snapshot) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET "
+            "schema_version=excluded.schema_version, source=excluded.source, "
+            "scanned_at=excluded.scanned_at, snapshot=excluded.snapshot "
+            "WHERE wiki_projects.schema_version <= excluded.schema_version",
             (
                 result.project_id,
                 SCHEMA_VERSION,
@@ -212,10 +217,13 @@ class WikiStore:
                 snapshot,
             ),
         )
+        if not cursor.rowcount:
+            await self._db.rollback()
+            raise ValueError(f"Project {result.project_id} has a newer wiki schema")
         await self._db.commit()
 
     async def load_all(self) -> list[ScanResult]:
-        """Rehydrate every snapshot; drop rows this build cannot interpret."""
+        """Restore compatible snapshots and leave newer versions untouched."""
         if not self._db:
             return []
         cur = await self._db.execute(
@@ -225,7 +233,10 @@ class WikiStore:
         results: list[ScanResult] = []
         stale_ids: list[str] = []
         for project_id, schema_version, blob in rows:
-            if schema_version != SCHEMA_VERSION:
+            if schema_version > SCHEMA_VERSION:
+                logger.warning("Skipping newer wiki schema %d for %s", schema_version, project_id)
+                continue
+            if schema_version < SCHEMA_VERSION:
                 stale_ids.append(project_id)
                 continue
             try:

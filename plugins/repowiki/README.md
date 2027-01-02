@@ -6,6 +6,19 @@ import graph, and cited search across both the code and the generated prose.
 
 Written in Python, running in Cognia's Python plugin host.
 
+## Saved wiki and search index
+
+A scan writes its search index under a new generation key, then commits the
+wiki snapshot pointing at that generation. If either save fails, the scan
+returns a warning about in-memory results and the last complete pair remains
+available after restart. Rescan a legacy wiki whose index has no matching
+generation before searching it. Older readers skip newer snapshots.
+
+A citation carries a source kind and a repository-relative path. A generated
+page and a source file can both be named ``wiki/index.md``. File excerpts always
+refer to the repository. Turning off generated-page search removes only those
+pages from retrieval.
+
 ## Provenance
 
 `repowiki/` is vendored from [RepoWiki](https://github.com/he-yufeng/RepoWiki)

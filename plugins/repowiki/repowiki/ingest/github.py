@@ -17,7 +17,7 @@ from collections.abc import Callable
 from urllib.parse import unquote, urlsplit
 
 from repowiki.core.models import ProjectContext
-from repowiki.host import acquire_workspace
+from repowiki.host import acquire_workspace, release_workspace
 from repowiki.ingest.local import ingest_handle
 
 logger = logging.getLogger(__name__)
@@ -126,13 +126,16 @@ async def ingest_github(
     handle = await acquire_workspace(
         spec, max_files=max_files, max_file_size=max_file_size
     )
-    if handle.truncated and on_warning:
-        on_warning(f"Only the first {max_files} files of {owner}/{repo} were listed")
-    if handle.skipped_sensitive and on_warning:
-        on_warning(
-            f"The host withheld {handle.skipped_sensitive} credential file(s) in {owner}/{repo}"
-        )
+    try:
+        if handle.truncated and on_warning:
+            on_warning(f"Only the first {max_files} files of {owner}/{repo} were listed")
+        if handle.skipped_sensitive and on_warning:
+            on_warning(
+                f"The host withheld {handle.skipped_sensitive} credential file(s) in {owner}/{repo}"
+            )
 
-    project = ingest_handle(handle, max_file_size=max_file_size, max_files=max_files)
-    project.name = project.name or repo
-    return project
+        project = ingest_handle(handle, max_file_size=max_file_size, max_files=max_files)
+        project.name = project.name or repo
+        return project
+    finally:
+        await release_workspace(handle)

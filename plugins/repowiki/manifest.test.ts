@@ -63,10 +63,12 @@ describe("cognia-repowiki manifest", () => {
         "filesystem:read",
         "filesystem:write",
         "git:read",
+        "git:write",
         "network:fetch",
       ])
     )
     expect(manifest.permissionJustifications?.["network:fetch"]).toBeTruthy()
+    expect(manifest.permissionJustifications?.["git:write"]).toMatch(/clone/i)
   })
 
   it("requests no credential permission, because it never sees a provider key", () => {

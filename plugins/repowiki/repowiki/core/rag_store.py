@@ -17,6 +17,7 @@ means wiping the chat index does not cost the wiki cache.
 from __future__ import annotations
 
 import json
+import logging
 from array import array
 from collections import Counter
 from pathlib import Path
@@ -26,8 +27,7 @@ import aiosqlite
 from repowiki.core.rag import Chunk, SimpleRAG
 from repowiki.host import PATHS
 
-# Bump this when the table layout changes; ``load`` will drop+rebuild
-# anything stamped with a different version rather than misinterpret it.
+# Rebuild older incompatible indexes on the next scan. Newer ones stay intact.
 #
 # v2: the IDF blob is JSON, not pickle. Unpickling is arbitrary code
 # execution, and this row is written by a sandboxed plugin into a file on
@@ -38,6 +38,8 @@ from repowiki.host import PATHS
 # row records the embedding width. Older rows are dropped, not reinterpreted
 # — a rebuilt index re-embeds at scan time anyway.
 SCHEMA_VERSION = 3
+
+logger = logging.getLogger(__name__)
 
 
 def _load_json_blob(blob, default):
@@ -81,7 +83,7 @@ class RagStore:
                 path       TEXT NOT NULL,
                 sha        TEXT NOT NULL,
                 kind       TEXT NOT NULL,
-                PRIMARY KEY (project_id, path)
+                PRIMARY KEY (project_id, kind, path)
             );
             CREATE TABLE IF NOT EXISTS rag_chunks (
                 project_id TEXT    NOT NULL,
@@ -113,6 +115,24 @@ class RagStore:
                 ON rag_chunks (project_id, chunk_id);
             """
         )
+        columns = await self._db.execute_fetchall("PRAGMA table_info(rag_files)")
+        if [row[1] for row in columns if row[5]] == ["project_id", "path"]:
+            # Old indexes already have kind. Extend their primary key without
+            # invalidating the last committed project or its embeddings.
+            await self._db.executescript(
+                """
+                BEGIN IMMEDIATE;
+                CREATE TABLE scoped_rag_files (
+                    project_id TEXT NOT NULL, path TEXT NOT NULL, sha TEXT NOT NULL,
+                    kind TEXT NOT NULL, PRIMARY KEY (project_id, kind, path)
+                );
+                INSERT INTO scoped_rag_files (project_id, path, sha, kind)
+                    SELECT project_id, path, sha, kind FROM rag_files;
+                DROP TABLE rag_files;
+                ALTER TABLE scoped_rag_files RENAME TO rag_files;
+                COMMIT;
+                """
+            )
         await self._db.commit()
 
     async def close(self) -> None:
@@ -122,8 +142,8 @@ class RagStore:
 
     # ---------- file-level helpers (used by incremental scan) ----------
 
-    async def list_indexed_files(self, project_id: str) -> dict[str, str]:
-        """return ``{path: sha}`` for every file currently in the index.
+    async def list_indexed_files(self, project_id: str, kind: str = "code") -> dict[str, str]:
+        """Return ``{path: sha}`` for the requested source kind.
 
         Callers diff this against the current project's content hashes to
         decide what to upsert and what to delete.
@@ -131,8 +151,8 @@ class RagStore:
         if not self._db:
             return {}
         cur = await self._db.execute(
-            "SELECT path, sha FROM rag_files WHERE project_id = ?",
-            (project_id,),
+            "SELECT path, sha FROM rag_files WHERE project_id = ? AND kind = ?",
+            (project_id, kind),
         )
         rows = await cur.fetchall()
         return {row[0]: row[1] for row in rows}
@@ -173,6 +193,20 @@ class RagStore:
         await self._delete_project_rows(project_id)
         await self._db.commit()
 
+    async def discard_generations(self, project_id: str, keep: str | None = None) -> None:
+        """Remove obsolete generations, including pre-generation indexes."""
+        assert self._db is not None
+        prefix = project_id + ":"
+        rows = await self._db.execute_fetchall(
+            "SELECT project_id FROM rag_meta WHERE (project_id = ? OR substr(project_id, 1, ?) = ?) "
+            "AND schema_version <= ?",
+            (project_id, len(prefix), prefix, SCHEMA_VERSION),
+        )
+        for (key,) in rows:
+            if key != keep:
+                await self._delete_project_rows(key)
+        await self._db.commit()
+
     # ---------- whole-RAG save / load ----------
 
     async def save(self, project_id: str, rag: SimpleRAG) -> None:
@@ -195,17 +229,11 @@ class RagStore:
         try:
             await self._delete_project_rows(project_id)
 
-            # Files table: one row per indexed file with its content hash.
-            # We reconstruct (path, kind) from the chunks themselves -- the
-            # rag instance only stores the sha map.
-            path_kind: dict[str, str] = {}
-            for chunk in rag.chunks:
-                path_kind.setdefault(chunk.file_path, chunk.kind)
             await self._db.executemany(
                 "INSERT INTO rag_files (project_id, path, sha, kind) VALUES (?, ?, ?, ?)",
                 [
-                    (project_id, path, rag._file_sha.get(path, ""), path_kind.get(path, "code"))
-                    for path in rag._file_to_chunks
+                    (project_id, path, sha, kind)
+                    for (kind, path), sha in rag._file_sha.items()
                 ],
             )
 
@@ -291,8 +319,10 @@ class RagStore:
             max_chunk_lines, soft_chunk_lines, overlap_lines, idf_blob,
             vector_dims,
         ) = meta
-        if schema_version != SCHEMA_VERSION:
-            # Stale layout; drop and force the caller to rebuild.
+        if schema_version > SCHEMA_VERSION:
+            logger.warning("Skipping newer index schema for %s", project_id)
+            return None
+        if schema_version < SCHEMA_VERSION:
             await self.delete_project(project_id)
             return None
 
@@ -315,7 +345,7 @@ class RagStore:
             (project_id,),
         )
         chunks_rows = await cur.fetchall()
-        file_chunks: dict[str, list[int]] = {}
+        file_chunks: dict[tuple[str, str], list[int]] = {}
         for idx, (_cid, path, line_start, line_end, content, kind, length, tf_blob, vector) in enumerate(chunks_rows):
             rag.chunks.append(
                 Chunk(
@@ -335,15 +365,15 @@ class RagStore:
                 rag._vectors.append(list(restored))
             else:
                 rag._vectors.append(None)
-            file_chunks.setdefault(path, []).append(idx)
+            file_chunks.setdefault((kind, path), []).append(idx)
 
         rag._file_to_chunks = file_chunks
 
         cur = await self._db.execute(
-            "SELECT path, sha FROM rag_files WHERE project_id = ?",
+            "SELECT kind, path, sha FROM rag_files WHERE project_id = ?",
             (project_id,),
         )
-        rag._file_sha = {row[0]: row[1] for row in await cur.fetchall()}
+        rag._file_sha = {(kind, path): sha for kind, path, sha in await cur.fetchall()}
 
         # Norms are derived from tf + idf, both of which we just restored —
         # recompute once here rather than letting every query pay per chunk.

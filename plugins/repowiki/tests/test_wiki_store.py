@@ -129,12 +129,12 @@ async def test_rescanning_uses_the_source_not_the_clone_path(store):
     assert result.handle.root == "/tmp/repo"  # memory only, not the rescan input
 
 
-async def test_a_row_from_another_schema_version_is_dropped_not_misread(store):
+async def test_a_row_from_an_older_schema_version_is_dropped_not_misread(store):
     await _save(store, _result())
     import aiosqlite
 
     db = await aiosqlite.connect(store)
-    await db.execute("UPDATE wiki_projects SET schema_version = ?", (SCHEMA_VERSION + 1,))
+    await db.execute("UPDATE wiki_projects SET schema_version = ?", (SCHEMA_VERSION - 1,))
     await db.commit()
     await db.close()
 
@@ -242,3 +242,21 @@ def test_every_snapshotted_field_is_json_shaped_because_it_crosses_the_disk():
     # The blob is data the host reads back; a non-serialisable field would
     # surface as a failed save long after the scan that produced it.
     json.dumps(wiki_store._snapshot_of(_result()))
+
+
+async def test_newer_rows_are_skipped_preserved_and_protected_from_overwrites(store, caplog):
+    await _save(store, _result())
+    wiki = WikiStore(store)
+    await wiki.init()
+    try:
+        await wiki._db.execute("UPDATE wiki_projects SET schema_version=?", (SCHEMA_VERSION + 1,))
+        await wiki._db.commit()
+        assert await wiki.load_all() == []
+        assert "newer" in caplog.text
+        with pytest.raises(ValueError, match="newer"):
+            await wiki.save(_result())
+        await wiki._db.execute("UPDATE wiki_projects SET schema_version=?", (SCHEMA_VERSION,))
+        await wiki._db.commit()
+        assert len(await wiki.load_all()) == 1
+    finally:
+        await wiki.close()

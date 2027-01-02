@@ -95,7 +95,7 @@ async def test_a_failed_save_keeps_the_prior_snapshot(tmp_path, monkeypatch):
         loaded = await s.load("proj-A")
         assert loaded is not None, "the failed save destroyed the prior index"
         # The pre-crash snapshot — not the half-written new one.
-        assert set(loaded._file_sha.keys()) == {"src/auth.py", "src/view.py"}
+        assert set(loaded._file_sha) == {("code", "src/auth.py"), ("code", "src/view.py")}
         assert len(loaded.chunks) == len(rag.chunks)
     finally:
         await s.close()
@@ -133,7 +133,7 @@ async def test_save_replaces_prior_snapshot(tmp_path):
         loaded = await s.load("proj-A")
         assert loaded is not None
         # Only the tiny.py path survived.
-        assert set(loaded._file_sha.keys()) == {"tiny.py"}
+        assert set(loaded._file_sha) == {("code", "tiny.py")}
     finally:
         await s.close()
 
@@ -171,7 +171,7 @@ async def test_load_drops_stale_schema(tmp_path, monkeypatch):
         # would never produce.
         await s._db.execute(
             "UPDATE rag_meta SET schema_version = ? WHERE project_id = ?",
-            (SCHEMA_VERSION + 1, "proj-A"),
+            (SCHEMA_VERSION - 1, "proj-A"),
         )
         await s._db.commit()
 
@@ -181,3 +181,55 @@ async def test_load_drops_stale_schema(tmp_path, monkeypatch):
         assert files == {}
     finally:
         await s.close()
+
+
+async def test_source_and_generated_file_with_identical_path_are_distinct(store):
+    from repowiki.core.wiki_builder import WikiPage
+
+    project = _proj()
+    project.files[0].path = "wiki/index.md"
+    rag = SimpleRAG()
+    rag.index(project)
+    rag.index_wiki_pages([WikiPage(id="index", title="Page", content="# Generated\nmigration")])
+    await store.save("project", rag)
+    restored = await store.load("project")
+    kinds = lambda: {c.kind for c in restored.chunks if c.file_path == "wiki/index.md"}
+    assert kinds() == {"code", "wiki"}
+    restored.index_wiki_pages([])
+    assert kinds() == {"code"}
+    restored.index_wiki_pages([WikiPage(id="index", title="Page", content="# Generated\nmigration")])
+    project.files.pop(0)
+    restored.sync_project(project)
+    assert kinds() == {"wiki"}
+
+
+async def test_existing_index_keeps_its_files_when_the_source_key_is_extended(tmp_path):
+    path = tmp_path / "prior.sqlite"
+    async with aiosqlite.connect(path) as old:
+        await old.executescript("""
+            CREATE TABLE rag_files (
+                project_id TEXT NOT NULL, path TEXT NOT NULL,
+                sha TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(project_id, path)
+            );
+            INSERT INTO rag_files VALUES ('p', 'wiki/index.md', 'old', 'code');
+        """)
+    store = RagStore(path)
+    await store.init()
+    try:
+        assert await store.list_indexed_files("p") == {"wiki/index.md": "old"}
+        await store._db.execute("INSERT INTO rag_files VALUES ('p','wiki/index.md','new','wiki')")
+        assert await store.list_indexed_files("p", kind="wiki") == {"wiki/index.md": "new"}
+        assert await store.list_indexed_files("p") == {"wiki/index.md": "old"}
+    finally:
+        await store.close()
+
+
+async def test_a_newer_index_is_never_deleted_by_an_older_reader(store, caplog):
+    rag = SimpleRAG()
+    rag.index(_proj())
+    await store.save("demo", rag)
+    await store._db.execute("UPDATE rag_meta SET schema_version = ?", (SCHEMA_VERSION + 1,))
+    await store._db.commit()
+    assert await store.load("demo") is None
+    assert "newer index" in caplog.text
+    assert len(await store.list_indexed_files("demo")) == 2

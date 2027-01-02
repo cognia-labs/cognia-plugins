@@ -23,12 +23,15 @@ a thousand round trips for no extra safety.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator
+from collections import Counter
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from repowiki.llm.prompts import EDITABLE_PROMPTS, compose_system
 
@@ -56,6 +59,16 @@ class HostUnavailableError(RuntimeError):
 # --------------------------------------------------------------------------
 
 
+class _CheckoutOwners:
+    """Older hosts share one deletion right for every handle at a root."""
+
+    def __init__(self):
+        self.by_root: Counter[str] = Counter()
+        self.gate = asyncio.Lock()
+        self.pending = 0
+        self.idle = asyncio.Event()
+
+
 class HostBridge:
     """Indirection over ``cognia.ctx`` so the package is testable offline.
 
@@ -63,6 +76,10 @@ class HostBridge:
     running host. Instead the bridge resolves it lazily, and a test attaches a
     fake with :func:`set_host`.
     """
+
+    @cached_property
+    def checkouts(self) -> _CheckoutOwners:
+        return _CheckoutOwners()
 
     async def agent_run(self, prompt: str, options: dict[str, Any]) -> dict[str, Any]:
         import cognia
@@ -467,6 +484,10 @@ class WorkspaceHandle:
     #: Commit the checkout was at when the host handed it over. Empty when the
     #: path is not a repository, or the host has no git bridge.
     head_ref: str = ""
+    lease_id: str = ""
+    _host: HostBridge | None = field(default=None, repr=False, compare=False)
+    _released: bool = field(default=False, init=False, repr=False, compare=False)
+    _git_read: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
 
     @property
     def root_path(self) -> Path:
@@ -478,9 +499,40 @@ class WorkspaceHandle:
             "origin": self.origin,
             "ephemeral": self.ephemeral,
         }
+        if self.lease_id:
+            spec["id"] = self.lease_id
         if self.remote:
             spec["remote"] = self.remote
         return spec
+
+
+_T = TypeVar("_T")
+
+
+async def finish_workspace_io(
+    operation: Coroutine[Any, Any, _T],
+    *,
+    abandon: Callable[[_T], Awaitable[Any]] | None = None,
+) -> _T:
+    """Keep a lease alive until its Host call or filesystem read has settled."""
+    task = asyncio.create_task(operation)
+    cancelled = None
+    while not task.done():
+        try:
+            # wait() never forwards cancellation to the task, even if shutdown
+            # cancels the same scan again while it drains a user cancellation.
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is None:
+        return task.result()
+    try:
+        result = task.result()
+        if abandon is not None:
+            await abandon(result)
+    except Exception as exc:
+        logger.warning("Cancelled workspace operation failed: %s", exc)
+    raise cancelled
 
 
 async def acquire_workspace(
@@ -496,19 +548,46 @@ async def acquire_workspace(
     opened"), and ``walk`` decides *which* files — honouring ``.gitignore`` and
     refusing credential files outright.
     """
-    raw = await get_host().workspace_acquire(spec)
-    if not isinstance(raw, dict) or not raw.get("root"):
-        raise HostUnavailableError(f"workspace.acquire returned no checkout for {spec!r}")
-
-    handle = WorkspaceHandle(
-        root=str(raw["root"]),
-        origin=str(raw.get("origin") or "local-path"),
-        ephemeral=bool(raw.get("ephemeral")),
-        remote=raw.get("remote") if isinstance(raw.get("remote"), dict) else None,
-        head_ref=str(raw.get("headRef") or ""),
+    handle = await finish_workspace_io(
+        _claim_workspace(get_host(), spec), abandon=release_workspace
     )
-    await refresh_paths(handle, max_files=max_files, max_file_size=max_file_size)
+    try:
+        await refresh_paths(handle, max_files=max_files, max_file_size=max_file_size)
+    except BaseException:
+        if handle.ephemeral:
+            try:
+                await release_workspace(handle)
+            except Exception as exc:
+                logger.warning("Failed to release the unclaimed checkout: %s", exc)
+        raise
     return handle
+
+
+async def _claim_workspace(host: HostBridge, spec: dict[str, Any]) -> WorkspaceHandle:
+    owners = host.checkouts
+    async with owners.gate:
+        owners.pending += 1
+        owners.idle.clear()
+    try:
+        raw = await host.workspace_acquire(spec)
+        if not isinstance(raw, dict) or not raw.get("root"):
+            raise HostUnavailableError(f"workspace.acquire returned no checkout for {spec!r}")
+        handle = WorkspaceHandle(
+            root=str(raw["root"]),
+            origin=str(raw.get("origin") or "local-path"),
+            ephemeral=bool(raw.get("ephemeral")),
+            remote=raw.get("remote") if isinstance(raw.get("remote"), dict) else None,
+            head_ref=str(raw.get("headRef") or ""),
+            lease_id=str(raw.get("id") or ""),
+            _host=host,
+        )
+        if handle.ephemeral and not handle.lease_id:
+            owners.by_root[handle.root] += 1
+        return handle
+    finally:
+        owners.pending -= 1
+        if not owners.pending:
+            owners.idle.set()
 
 
 async def refresh_paths(
@@ -518,7 +597,7 @@ async def refresh_paths(
     max_file_size: int = 200 * 1024,
 ) -> WorkspaceHandle:
     """Re-run the host walk, replacing the handle's allow-list."""
-    walk = await get_host().workspace_walk(
+    walk = await (handle._host or get_host()).workspace_walk(
         handle.as_spec(), {"maxEntries": max_files, "maxFileSize": max_file_size}
     )
     if not isinstance(walk, dict):
@@ -547,7 +626,10 @@ async def changed_since(handle: WorkspaceHandle, ref: str) -> set[str]:
     :func:`repowiki.ingest.git_diff.changed_paths_since`; the caller that needs
     them apart — staleness — must not have that decision made for it.
     """
-    changed = await get_host().workspace_changed_since(handle.as_spec(), ref)
+    async with handle._git_read:
+        if handle._released:
+            raise HostUnavailableError("The checkout has been released")
+        changed = await (handle._host or get_host()).workspace_changed_since(handle.as_spec(), ref)
     if not changed:
         return set()
     return {str(path).replace("\\", "/") for path in changed if path}
@@ -555,4 +637,24 @@ async def changed_since(handle: WorkspaceHandle, ref: str) -> set[str]:
 
 async def release_workspace(handle: WorkspaceHandle) -> bool:
     """Drop the handle, deleting the checkout only when we cloned it."""
-    return bool(await get_host().workspace_release(handle.as_spec()))
+    if not handle.ephemeral or handle._released:
+        return False
+    handle._released = True
+    return await finish_workspace_io(_drop_checkout(handle))
+
+
+async def _drop_checkout(handle: WorkspaceHandle) -> bool:
+    host = handle._host or get_host()
+    async with handle._git_read:
+        if handle.lease_id:
+            return bool(await host.workspace_release(handle.as_spec()))
+        owners = host.checkouts
+        async with owners.gate:
+            # A concurrent acquire can return this same root under a different source.
+            if owners.pending:
+                await owners.idle.wait()
+            if owners.by_root[handle.root] > 1:
+                owners.by_root[handle.root] -= 1
+                return False
+            owners.by_root.pop(handle.root, None)
+            return bool(await host.workspace_release(handle.as_spec()))

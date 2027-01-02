@@ -6,6 +6,7 @@ catch a regression back toward litellm, `~/.repowiki`, or `os.walk`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -263,3 +264,146 @@ def test_set_host_none_restores_the_real_bridge():
     assert isinstance(get_host(), RecordingHost)
     set_host(None)
     assert type(get_host()) is HostBridge
+
+async def test_checkout_identity_survives_the_sdk_round_trip(monkeypatch):
+    from cognia.runtime import get_active_runtime
+
+    calls = []
+
+    async def dispatch(method, params):
+        calls.append((method, json.loads(json.dumps(params))))
+        if method == "workspace.acquire":
+            return {"root": "/cache", "origin": "clone", "id": "lease-1", "ephemeral": True}
+        if method == "workspace.walk":
+            return {"entries": ["main.py"]}
+        assert method == "workspace.release"
+        return True
+
+    monkeypatch.setattr(get_active_runtime(), "_host_call_handler", dispatch)
+    set_host(None)
+    handle = await acquire_workspace({"kind": "auto", "input": "o/r"})
+    assert await release_workspace(handle)
+    assert not await release_workspace(handle)
+    assert [method for method, _ in calls] == [
+        "workspace.acquire", "workspace.walk", "workspace.release",
+    ]
+    assert calls[1][1]["args"][0]["id"] == calls[2][1]["id"] == "lease-1"
+
+
+async def test_legacy_checkout_release_waits_for_the_other_caller_to_finish_walking():
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class PausingWalk(RecordingHost):
+        async def workspace_walk(self, handle, options):
+            if self.walks:
+                entered.set()
+                await resume.wait()
+                raise OSError("interrupted walk")
+            return await super().workspace_walk(handle, options)
+
+    host = set_host(PausingWalk(acquire={"root": "/shared", "origin": "clone", "ephemeral": True}))
+    first = await acquire_workspace({"kind": "auto", "input": "a/b"})
+    second = asyncio.create_task(acquire_workspace({"kind": "auto", "input": "a/b#main"}))
+    await entered.wait()
+    await release_workspace(first)
+    premature = list(host.releases)
+    resume.set()
+    with pytest.raises(OSError, match="interrupted"):
+        await second
+    assert not premature
+    assert len(host.releases) == 1
+    assert not await release_workspace(first)
+    assert len(host.releases) == 1
+
+
+async def test_a_legacy_release_waits_for_an_unresolved_acquisition():
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class PausingCheckout(RecordingHost):
+        async def workspace_acquire(self, spec):
+            if self.acquires:
+                entered.set()
+                await resume.wait()
+            return await super().workspace_acquire(spec)
+
+    host = set_host(PausingCheckout(acquire={"root": "/shared", "origin": "clone", "ephemeral": True}))
+    first = await acquire_workspace({"kind": "auto", "input": "a/b"})
+    second = asyncio.create_task(acquire_workspace({"kind": "auto", "input": "a/b#main"}))
+    await entered.wait()
+    releasing = asyncio.create_task(release_workspace(first))
+    await asyncio.sleep(0)
+    resume.set()
+    other = await second
+    await releasing
+    assert host.releases == []
+    await release_workspace(other)
+    assert len(host.releases) == 1
+
+async def test_cancelled_acquisition_surrenders_the_late_host_reply_without_walking():
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class PendingCheckout(RecordingHost):
+        async def workspace_acquire(self, spec):
+            entered.set()
+            await resume.wait()
+            return await super().workspace_acquire(spec)
+
+    host = set_host(PendingCheckout(
+        acquire={"root": "/pending", "origin": "clone", "ephemeral": True, "id": "late"}
+    ))
+    attempt = asyncio.create_task(acquire_workspace({"kind": "auto", "input": "a/b"}))
+    await entered.wait()
+    attempt.cancel()
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await attempt
+    assert not host.walks
+    assert [entry["id"] for entry in host.releases] == ["late"]
+
+async def test_parallel_claims_are_independent_until_their_roots_are_known():
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    class Concurrent(RecordingHost):
+        async def workspace_acquire(self, spec):
+            self.acquires.append(spec)
+            if len(self.acquires) == 2:
+                started.set()
+            await resume.wait()
+            return {"root": "/common", "origin": "clone", "ephemeral": True}
+
+    host = set_host(Concurrent())
+    calls = [asyncio.create_task(acquire_workspace({"kind": "auto", "input": alias}))
+             for alias in ("o/r", "github.com/o/r")]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=0.25)
+    finally:
+        resume.set()
+        handles = await asyncio.gather(*calls)
+        await asyncio.gather(*(release_workspace(handle) for handle in handles))
+    assert len(host.releases) == 1
+
+@pytest.mark.parametrize("with_id", [False, True])
+async def test_repeated_cancellation_still_finishes_the_original_release(with_id):
+    started, reply = asyncio.Event(), asyncio.Event()
+
+    class LateRelease(RecordingHost):
+        async def workspace_release(self, handle):
+            started.set()
+            await reply.wait()
+            return await super().workspace_release(handle)
+
+    raw = {"root": "/synthetic", "origin": "clone", "ephemeral": True}
+    if with_id:
+        raw["id"] = "lease-one"
+    host = set_host(LateRelease(acquire=raw))
+    handle = await acquire_workspace({"kind": "auto", "input": "a/b"})
+    worker = asyncio.create_task(release_workspace(handle))
+    await asyncio.wait_for(started.wait(), 5)
+    for _ in range(3):
+        worker.cancel()
+        await asyncio.sleep(0)
+    reply.set()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+    assert not await release_workspace(handle)
+    assert host.releases == [raw]

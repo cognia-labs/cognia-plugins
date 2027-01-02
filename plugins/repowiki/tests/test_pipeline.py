@@ -9,7 +9,9 @@ a network, or a real repository.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 
 import pytest
 
@@ -373,3 +375,47 @@ async def test_the_staleness_summary_is_serialisable_because_it_crosses_the_wire
     set_host(FakeHost(repo, changed=["a.py"]))
     result = await scan(str(repo), config=Config())
     json.dumps((await staleness(result)).to_summary())
+
+
+@pytest.mark.parametrize("ephemeral", [False, True])
+@pytest.mark.parametrize("failure", [OSError, asyncio.CancelledError])
+async def test_enumeration_failure_releases_only_a_new_clone(repo, ephemeral, failure):
+    class FailingWalk(FakeHost):
+        async def workspace_walk(self, handle, options):
+            raise failure("walk interrupted")
+
+    host = FailingWalk(repo, ephemeral=ephemeral)
+    set_host(host)
+    with pytest.raises(failure, match="walk interrupted"):
+        await scan(str(repo))
+    assert len(host.releases) == int(ephemeral)
+
+
+@pytest.mark.parametrize("cancel_count", [1, 2])
+async def test_cancelled_ingest_finishes_reading_before_the_clone_is_removed(repo, monkeypatch, cancel_count):
+    host = set_host(FakeHost(repo, ephemeral=True))
+    reading = asyncio.Event()
+    unblock = threading.Event()
+    finished = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def read(*args, **kwargs):
+        loop.call_soon_threadsafe(reading.set)
+        unblock.wait(timeout=5)
+        finished.set()
+
+    monkeypatch.setattr("repowiki.pipeline.ingest_handle", read)
+    worker = asyncio.create_task(scan(str(repo)))
+    await asyncio.wait_for(reading.wait(), 5)
+    for _ in range(cancel_count):
+        worker.cancel()
+        await asyncio.sleep(0)
+    try:
+        await asyncio.wait({worker}, timeout=0.05)
+        assert host.releases == []
+    finally:
+        unblock.set()
+        await asyncio.gather(worker, return_exceptions=True)
+    assert worker.cancelled()
+    assert finished.is_set()
+    assert len(host.releases) == 1

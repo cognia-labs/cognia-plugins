@@ -248,7 +248,7 @@ async def test_deleting_the_wiki_stops_its_running_rescan(clean_state, monkeypat
         async def delete(self, project_id):
             pass
 
-        async def delete_project(self, project_id):
+        async def discard_generations(self, project_id):
             pass
 
     monkeypatch.setattr(main, "repowiki_scan", scan)

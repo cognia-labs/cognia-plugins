@@ -2,7 +2,7 @@
   "id": "cognia-repowiki",
   "name": "RepoWiki",
   "nameKey": "manifest.name",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "icon": "assets/icon.png",
   "description": "Generate a browsable wiki for any repository — dependency graph, per-module analysis, Mermaid diagrams, and cited search.",
   "descriptionKey": "manifest.description",
@@ -156,6 +156,7 @@
     "filesystem:read",
     "filesystem:write",
     "git:read",
+    "git:write",
     "extension:ui",
     "project:read",
     "session:read",
@@ -163,6 +164,7 @@
     "network:fetch"
   ],
   "permissionJustifications": {
+    "git:write": "RepoWiki asks the host to clone or refresh a remote repository in its private cache after you approve the Git host. Scanning an open local folder does not require a Git write grant.",
     "network:fetch": "Every scan resolves its source through ctx.workspace.acquire, which requires network:fetch; a git URL or owner/repo is cloned there under the host's guard rails (https only, host allow-list, shallow, timed, size-bounded). Model calls go through the host (agent:control), never directly."
   },
   "configSchema": {
