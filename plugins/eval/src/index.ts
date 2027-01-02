@@ -14,10 +14,8 @@
  * Runs spend the user's own tokens, so every tool that can start or extend one
  * requires approval and carries a budget far past the 30 s tool default.
  *
- * Cancellation: `ctx.eval` takes no AbortSignal yet, so a started run cannot be
- * stopped from here. The tools refuse to START when the call is already
- * cancelled; a run that did start keeps going and is persisted, and
- * `eval_list_datasets` / `eval_get_run` read it back.
+ * Foreground datasets and calibrations follow the caller's signal. Durable
+ * projects accept cancellation until the Host acknowledges the command.
  */
 
 import {
@@ -70,7 +68,7 @@ function optionalString(value: unknown): string | undefined {
 }
 
 function stringList(value: unknown): string[] | undefined | null {
-  if (value === undefined || value === null) return undefined
+  if (value === undefined) return undefined
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return null
   return value as string[]
 }
@@ -96,7 +94,13 @@ export function parseRunDatasetArgs(args: Record<string, unknown>): PluginRunDat
     k = args.k
   }
   const scorerIds = stringList(args.scorerIds)
-  if (scorerIds === null) return failure("eval_run_dataset: scorerIds must be an array of strings")
+  if (
+    scorerIds === null ||
+    scorerIds?.some((id) => !id.trim()) ||
+    (scorerIds && new Set(scorerIds).size !== scorerIds.length)
+  ) {
+    return failure("eval_run_dataset: scorerIds must be a list of distinct, non-empty scorer IDs")
+  }
   const capabilities = stringList(args.capabilities)
   if (capabilities === null) {
     return failure("eval_run_dataset: capabilities must be an array of strings")
@@ -207,14 +211,15 @@ const RUN_DATASET_SCHEMA = {
     },
     scorerIds: {
       type: "array",
-      items: { type: "string" },
-      description: "Scorers to apply. Empty or omitted = all scorers.",
+      items: { type: "string", minLength: 1 },
+      uniqueItems: true,
+      description: "Omit to use evaluation settings. An empty array selects all available scorers.",
     },
     k: {
       type: "integer",
       minimum: 1,
       maximum: EVAL_MAX_K,
-      description: `Repetitions per case (pass^k), 1–${EVAL_MAX_K}. Default 1. Cost scales with k.`,
+      description: `Repetitions per case (pass^k), 1–${EVAL_MAX_K}. Omit to use evaluation settings. Cost scales with k.`,
     },
     split: { type: "string", description: "Run only the cases in this dataset split." },
     capabilities: {
@@ -302,7 +307,7 @@ export function buildEvalTools(evalApi: EvalAPI): PluginToolRegistration[] {
       definition: {
         name: "eval_run_dataset",
         description:
-          "Run an eval dataset against a target (chat model, team, or workflow) and return pass@1 / pass^k, cost, and the gate verdict. Runs consume LLM tokens and can take minutes.",
+          "Run an eval dataset against a target (chat model, team, or workflow) and return run status, graded and ungraded counts, pass rates, cost, and gate verdict. Omitted repetitions and scorers use evaluation settings. Runs consume LLM tokens.",
         requiresApproval: true,
         timeoutMs: EVAL_RUN_TIMEOUT_MS,
         parametersSchema: RUN_DATASET_SCHEMA,
@@ -311,7 +316,10 @@ export function buildEvalTools(evalApi: EvalAPI): PluginToolRegistration[] {
         guarded("eval_run_dataset", callCtx, async () => {
           const parsed = parseRunDatasetArgs(args)
           if ("ok" in parsed) return parsed
-          return evalApi.runDataset(parsed)
+          return evalApi.runDataset({
+            ...parsed,
+            ...(callCtx.signal ? { signal: callCtx.signal } : {}),
+          })
         }),
     }),
     definePluginTool({
@@ -350,7 +358,10 @@ export function buildEvalTools(evalApi: EvalAPI): PluginToolRegistration[] {
           if (!setId) return failure("eval_run_calibration: setId is required")
           const judgeModel = optionalString(args.judgeModel)
           const request: PluginRunCalibrationArgs = { setId, ...(judgeModel ? { judgeModel } : {}) }
-          return evalApi.runCalibration(request)
+          return evalApi.runCalibration({
+            ...request,
+            ...(callCtx.signal ? { signal: callCtx.signal } : {}),
+          })
         }),
     }),
     definePluginTool({
@@ -358,7 +369,7 @@ export function buildEvalTools(evalApi: EvalAPI): PluginToolRegistration[] {
       definition: {
         name: "eval_project_v2",
         description:
-          "Durable, versioned evaluation projects: preflight, start, pause, resume, cancel, status, report, and extend-budget. start / resume run experiments in the background and spend tokens against the project's budget.",
+          "Durable, versioned evaluation projects: preflight, start, pause, resume, cancel, status, report, and extend-budget. After the Host accepts a start or resume request, the experiment spends its project budget in the background. Use cancel with its experimentId to stop it.",
         requiresApproval: true,
         timeoutMs: EVAL_PROJECT_TIMEOUT_MS,
         parametersSchema: PROJECT_SCHEMA,
@@ -367,7 +378,16 @@ export function buildEvalTools(evalApi: EvalAPI): PluginToolRegistration[] {
         guarded("eval_project_v2", callCtx, async () => {
           const parsed = parseProjectArgs(args)
           if ("ok" in parsed) return parsed
-          return evalApi.runProject(parsed)
+          const { signal } = callCtx
+          if (!signal) return evalApi.runProject(parsed)
+          const submission = new AbortController()
+          const cancel = () => submission.abort(signal.reason)
+          signal.addEventListener("abort", cancel, { once: true })
+          try {
+            return await evalApi.runProject({ ...parsed, signal: submission.signal })
+          } finally {
+            signal.removeEventListener("abort", cancel)
+          }
         }),
     }),
   ]

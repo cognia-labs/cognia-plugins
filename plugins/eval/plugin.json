@@ -2,9 +2,9 @@
   "id": "cognia-eval",
   "name": "Agent Eval",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
-  "description": "Run agent eval datasets and read their results from chat. Wraps the eval engine (lib/ai/eval) as agent tools.",
+  "description": "Run evaluations from chat. Omitted repetitions and scorers use evaluation settings. Cancel background projects by experiment ID.",
   "descriptionKey": "manifest.description",
   "type": "frontend",
   "capabilities": ["tools"],
@@ -32,11 +32,11 @@
     "locales": {
       "en": {
         "manifest.name": "Agent Eval",
-        "manifest.description": "Run agent eval datasets and read their results from chat. Wraps the eval engine (lib/ai/eval) as agent tools."
+        "manifest.description": "Run evaluations from chat. Omitted repetitions and scorers use evaluation settings. Cancel background projects by experiment ID."
       },
       "zh-CN": {
         "manifest.name": "Agent 评测",
-        "manifest.description": "在对话中运行 Agent 评测数据集并查看结果。将评测引擎（lib/ai/eval）封装为 Agent 工具。"
+        "manifest.description": "在对话中运行评测并查看结果。未指定的重复次数和评分器使用评测设置。后台项目可按实验 ID 取消。"
       }
     }
   }

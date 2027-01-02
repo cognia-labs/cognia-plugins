@@ -107,6 +107,88 @@ describe("cognia-eval tools", () => {
     })
   })
 
+  it("forwards live cancellation to the dataset and calibration runners", async () => {
+    const { call } = await activate()
+    const controller = new AbortController()
+    const attempts: number[] = []
+    ;(evalApi.runDataset as jest.Mock).mockImplementationOnce(async ({ signal, k }) => {
+      for (let i = 0; i < k; i++) {
+        if (signal?.aborted) break
+        attempts.push(i)
+        controller.abort()
+      }
+      return {
+        status: signal?.aborted ? "aborted" : "completed",
+        graded: 0,
+        ungraded: attempts.length,
+      }
+    })
+    await expect(
+      call(
+        "eval_run_dataset",
+        { datasetId: "d", model: "m", k: 10 },
+        {
+          signal: controller.signal,
+        }
+      )
+    ).resolves.toEqual({ status: "aborted", graded: 0, ungraded: 1 })
+    expect(attempts).toEqual([0])
+    const calibration = new AbortController()
+    await call("eval_run_calibration", { setId: "s" }, { signal: calibration.signal })
+    expect(evalApi.runCalibration).toHaveBeenCalledWith({ setId: "s", signal: calibration.signal })
+  })
+
+  it("keeps project cancellation scoped to submission, without cancelling accepted work", async () => {
+    const { call } = await activate()
+    const caller = new AbortController()
+    await call("eval_project_v2", { action: "start", projectId: "p" }, { signal: caller.signal })
+    const submitted = (evalApi.runProject as jest.Mock).mock.calls[0][0]
+    caller.abort()
+    expect(submitted.signal.aborted).toBe(false)
+    const next = new AbortController()
+    ;(evalApi.runProject as jest.Mock).mockImplementationOnce(async ({ signal }) => {
+      next.abort()
+      return { cancelled: signal?.aborted }
+    })
+    await expect(
+      call(
+        "eval_project_v2",
+        { action: "resume", experimentId: "e" },
+        {
+          signal: next.signal,
+        }
+      )
+    ).resolves.toEqual({ cancelled: true })
+  })
+
+  it("describes setting defaults and keeps omission distinct from all scorers", async () => {
+    const { tools, call } = await activate()
+    const schema = tools.get("eval_run_dataset")!.definition.parametersSchema.properties as Record<
+      string,
+      { description: string }
+    >
+    expect(schema.k.description).toMatch(/settings/)
+    expect(schema.scorerIds.description).toMatch(/settings/)
+    expect(schema.scorerIds.description).toMatch(/empty.*all/i)
+    const args = { datasetId: "d", model: "m" }
+    await call("eval_run_dataset", args)
+    await call("eval_run_dataset", { ...args, scorerIds: [] })
+    const calls = (evalApi.runDataset as jest.Mock).mock.calls
+    expect(calls[0][0]).not.toHaveProperty("scorerIds")
+    expect(calls[0][0]).not.toHaveProperty("k")
+    expect(calls[1][0]).toHaveProperty("scorerIds", [])
+  })
+
+  it("refuses invalid scorer IDs before entering the runner", async () => {
+    const { call } = await activate()
+    for (const scorerIds of [null, [""], [" "], ["s", "s"]]) {
+      await expect(
+        call("eval_run_dataset", { datasetId: "d", model: "m", scorerIds })
+      ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/scorerIds/) })
+    }
+    expect(evalApi.runDataset).not.toHaveBeenCalled()
+  })
+
   it("answers a missing run with {ok:false} instead of throwing", async () => {
     const { call } = await activate()
     await expect(call("eval_get_run", { runId: "missing" })).resolves.toEqual({
