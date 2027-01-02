@@ -2,9 +2,9 @@
   "id": "figma-external-service",
   "name": "Figma External Service",
   "nameKey": "manifest.name",
-  "description": "Reference external-service plugin for Figma MCP: design context, resources, prompts, Code Connect, and assets.",
+  "description": "Figma Remote admission is pending. A gateway alone cannot enable it. Run Figma Desktop and Cognia Desktop on the same computer, enable the local MCP server in Dev Mode, then choose Test connection after review.",
   "descriptionKey": "manifest.description",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "icon": "assets/icon.png",
   "type": "frontend",
   "main": "src/index.ts",
@@ -16,7 +16,7 @@
   "runtimeCompatibility": {
     "browser": {
       "availability": "degraded",
-      "reason": "Figma service metadata remains discoverable, but MCP connections require a runtime gateway."
+      "reason": "Figma Remote admission is pending and requires a runtime gateway. The Figma Desktop provider requires Cognia Desktop on the same computer as Figma Desktop."
     },
     "tauri": {
       "availability": "supported",
@@ -24,7 +24,7 @@
     },
     "mobile": {
       "availability": "degraded",
-      "reason": "Remote MCP requires a configured runtime gateway. The Figma Desktop provider is unavailable on mobile: it connects to the Figma desktop app on the same computer (127.0.0.1)."
+      "reason": "Figma Remote admission is pending and requires a runtime gateway. The Figma Desktop provider requires Cognia Desktop on the same computer as Figma Desktop."
     }
   },
   "mcpServerPresets": [
@@ -114,7 +114,7 @@
     {
       "id": "figma",
       "label": "Figma",
-      "description": "Design context, canvas editing, Code Connect, assets, resources, and prompts through interchangeable reviewed MCP providers.",
+      "description": "Figma Desktop requires the local MCP server in Dev Mode on the same computer. Review and enable the server, then test the connection to discover capabilities.",
       "icon": "🎨",
       "fallbackPolicy": "never",
       "providers": [
@@ -141,11 +141,13 @@
     "locales": {
       "en": {
         "manifest.name": "Figma External Service",
-        "manifest.description": "Reference external-service plugin for Figma MCP: design context, resources, prompts, Code Connect, and assets."
+        "service.figma.description": "Figma Desktop requires the local MCP server in Dev Mode on the same computer. Review and enable the server, then test the connection to discover capabilities.",
+        "manifest.description": "Figma Remote admission is pending. A gateway alone cannot enable it. Run Figma Desktop and Cognia Desktop on the same computer, enable the local MCP server in Dev Mode, then choose Test connection after review."
       },
       "zh-CN": {
         "manifest.name": "Figma 外部服务",
-        "manifest.description": "Figma MCP 的参考外部服务插件：设计上下文、资源、提示词、Code Connect 与素材。"
+        "service.figma.description": "请在同一台电脑运行 Figma 桌面端，在开发模式中开启本地 MCP 服务器。审核并启用服务器后，选择“测试连接”查看可用能力。",
+        "manifest.description": "Figma Remote 尚待厂商准入，仅连接网关无法启用。请在同一台电脑运行 Figma 和 Cognia 桌面端，在开发模式中启用本地 MCP 服务器，审核后选择“测试连接”。"
       }
     }
   }

@@ -1,5 +1,6 @@
 import { validatePluginManifest } from "@cognia/plugin-sdk/manifest"
 
+import manifestJson from "../plugin.json"
 import definition, { manifest } from "./index"
 
 describe("Figma external service reference plugin", () => {
@@ -41,6 +42,16 @@ describe("Figma external service reference plugin", () => {
     expect(desktop?.description).toMatch(/unavailable on mobile/)
     expect(manifest.runtimeCompatibility?.mobile?.availability).toBe("degraded")
     expect(manifest.runtimeCompatibility?.mobile?.reason).toMatch(/Figma Desktop provider/)
+  })
+
+  it("separates remote admission, gateway access and local verification in both locales", () => {
+    const { en, "zh-CN": zh } = manifestJson.i18n.locales
+    expect(en["manifest.description"]).toMatch(/pending.*gateway.*same computer.*test connection/i)
+    expect(zh["service.figma.description"]).toMatch(/同一台.*MCP.*测试连接/)
+    expect(zh["manifest.description"]).toMatch(/准入.*网关.*同一台.*测试连接/)
+    for (const profile of ["browser", "mobile"] as const) {
+      expect(manifest.runtimeCompatibility?.[profile]?.reason).toMatch(/pending.*gateway/i)
+    }
   })
 
   it("exports the manifest-driven definition", () => {
