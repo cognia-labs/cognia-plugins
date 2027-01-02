@@ -66,23 +66,42 @@ export const AGENT_CREATABLE_TYPES: readonly ScheduledTaskType[] = [
 /** Task types an agent may never run on demand, even with approval. */
 const AGENT_UNRUNNABLE_TYPES: ReadonlySet<ScheduledTaskType> = new Set(["script"])
 
+interface MutationOptions {
+  actor: { kind: "agent"; sessionId?: string }
+  signal?: AbortSignal
+  target?: string
+}
+
 export interface SchedulerToolDeps {
-  getPolicy: () => Promise<SchedulerPermissionPolicy>
-  listTasks: () => Promise<ScheduledTask[]>
-  getTask: (taskId: string) => Promise<ScheduledTask | null>
-  createTask: (input: CreateScheduledTaskInput) => Promise<ScheduledTask | null>
+  bindTarget?: () => Promise<string>
+  getPolicy: (target?: string) => Promise<SchedulerPermissionPolicy>
+  listTasks: (target?: string) => Promise<ScheduledTask[]>
+  getTask: (taskId: string, target?: string) => Promise<ScheduledTask | null>
+  createTask: (
+    input: CreateScheduledTaskInput,
+    options?: { signal?: AbortSignal; target?: string }
+  ) => Promise<ScheduledTask | null>
   /** The id a create asks for, so a failed create can be checked for a saved row. */
   newTaskId: () => string
-  deleteTask: (taskId: string) => Promise<boolean>
+  deleteTask: (taskId: string, options: MutationOptions) => Promise<boolean>
   runTaskNow: (
     taskId: string,
-    opts?: { triggerSource?: TaskExecutionTriggerSource }
+    opts: MutationOptions & { triggerSource: TaskExecutionTriggerSource }
   ) => Promise<TaskExecution | null>
 }
 
 /** Who is calling: the chat turn's session, attributed to this plugin. */
-export interface SchedulerToolCaller {
-  sessionId?: string
+export type SchedulerToolCaller = Pick<PluginToolContext, "sessionId" | "signal">
+
+function mutationOptions(
+  { sessionId, signal }: SchedulerToolCaller,
+  target?: string
+): MutationOptions {
+  return {
+    actor: { kind: "agent", ...(sessionId ? { sessionId } : {}) },
+    ...(target ? { target } : {}),
+    ...(signal ? { signal } : {}),
+  }
 }
 
 /**
@@ -92,7 +111,10 @@ export interface SchedulerToolCaller {
  * permission policy guarding it.
  */
 function defaultDeps(ctx: PluginContext): SchedulerToolDeps {
+  const scheduler = ctx.userScheduler as typeof ctx.userScheduler &
+    Pick<SchedulerToolDeps, "bindTarget">
   return {
+    bindTarget: scheduler.bindTarget,
     getPolicy: ctx.userScheduler.getPolicy,
     listTasks: ctx.userScheduler.listTasks,
     getTask: ctx.userScheduler.getTask,
@@ -142,6 +164,8 @@ export interface TriggerArgs {
 
 export interface ManageScheduledTaskArgs {
   action: "list" | "create"
+  taskId?: string
+  target?: string
   // create
   name?: string
   description?: string
@@ -156,7 +180,17 @@ export interface TaskIdArgs {
 
 export type SchedulerToolResult =
   | { ok: true; action: string; [k: string]: unknown }
-  | { ok: false; error: string; reason?: string; taskId?: string }
+  | { ok: false; error: string; reason?: string; taskId?: string; target?: string }
+
+function wasCancelled(error: unknown) {
+  return (error instanceof DOMException || error instanceof Error) && error.name === "AbortError"
+}
+
+const CANCELLED = {
+  ok: false,
+  error: "The scheduled task operation was cancelled before dispatch.",
+  reason: "cancelled",
+} as const
 
 const AGENT_TOOLS_DISABLED =
   'Agents are not allowed to manage the user\'s schedule. Ask the user to turn on "Allow agents to manage scheduled tasks" in the scheduler settings, or to make this change themselves from the scheduler panel.'
@@ -167,9 +201,10 @@ const AGENT_TOOLS_DISABLED =
  * default, which is on.
  */
 async function refuseWhenAgentToolsDisabled(
-  deps: SchedulerToolDeps
+  deps: SchedulerToolDeps,
+  target?: string
 ): Promise<SchedulerToolResult | null> {
-  const policy = await deps.getPolicy()
+  const policy = await deps.getPolicy(target)
   if (policy.agentToolsEnabled === false) {
     return { ok: false, error: AGENT_TOOLS_DISABLED, reason: "agent-tools-disabled" }
   }
@@ -261,7 +296,9 @@ function summarizeTask(task: ScheduledTask) {
     name: task.name,
     type: task.type,
     status: task.status,
+    lastRunAt: task.lastRunAt ?? null,
     nextRunAt: task.nextRunAt ?? null,
+    runCount: task.runCount,
     trigger: task.trigger.type,
     createdBy: task.createdBy?.kind ?? null,
   }
@@ -276,12 +313,29 @@ export async function runSchedulerToolAction(
   deps: SchedulerToolDeps,
   caller: SchedulerToolCaller = {}
 ): Promise<SchedulerToolResult> {
-  const refused = await refuseWhenAgentToolsDisabled(deps)
+  const target = await deps.bindTarget?.()
+  const refused = await refuseWhenAgentToolsDisabled(deps, target)
+  if (caller.signal?.aborted) return CANCELLED
   if (refused) return refused
 
+  if (args.target !== undefined && args.target !== target) {
+    return {
+      ok: false,
+      reason: "target-changed",
+      taskId: args.taskId,
+      target: args.target,
+      error:
+        "The original scheduler is no longer selected. Check the task there. Do not create it again.",
+    }
+  }
   switch (args.action) {
     case "list": {
-      const tasks = (await deps.listTasks()).map(summarizeTask)
+      if (args.taskId !== undefined) {
+        const receipt = await lookupReceipt(deps, args.taskId, target)
+        if (!receipt.ok) return receipt
+        return { ok: true, action: "list", count: 1, tasks: [summarizeTask(receipt.task)] }
+      }
+      const tasks = (await deps.listTasks(target)).map(summarizeTask)
       return { ok: true, action: "list", count: tasks.length, tasks }
     }
 
@@ -303,8 +357,6 @@ export async function runSchedulerToolAction(
 
       const taskId = deps.newTaskId()
       const input: CreateScheduledTaskInput = {
-        // Named up front: whether a failed create left its row behind decides
-        // whether the agent may try again, and only the id can tell.
         id: taskId,
         name,
         description: args.description?.trim() || undefined,
@@ -320,25 +372,19 @@ export async function runSchedulerToolAction(
           ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
         },
       }
-      let outcome: { created: ScheduledTask | null } | { thrown: unknown }
+      let failure: unknown
       try {
-        outcome = { created: await deps.createTask(input) }
-      } catch (error) {
-        outcome = { thrown: error }
-      }
-      if ("created" in outcome && outcome.created) {
-        return {
-          ok: true,
-          action: "create",
-          taskId: outcome.created.id,
-          name: outcome.created.name,
+        const created =
+          target || caller.signal
+            ? await deps.createTask(input, { signal: caller.signal, target })
+            : await deps.createTask(input)
+        if (created) {
+          return { ok: true, action: "create", taskId: created.id, name: created.name }
         }
+      } catch (error) {
+        failure = error
       }
-      return describeFailedCreate(
-        deps,
-        taskId,
-        "thrown" in outcome ? { error: outcome.thrown } : undefined
-      )
+      return describeFailedCreate(deps, taskId, failure, target)
     }
 
     default:
@@ -353,84 +399,80 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/**
- * What a create that did not return a task means. The Host undoes a create it
- * could not schedule, so usually nothing was saved; when its undo failed too,
- * the row stands and runs after the next start. Only a lookup by the id the
- * create asked for tells the two apart, and the answer decides whether the
- * agent may try again: a retry of a saved task schedules the work twice.
- *
- * - saved: reported as created, `scheduled: false`, with the Host's reason;
- * - nothing saved, and `ctx.userScheduler.createTask` threw: the policy
- *   refused it (that API throws only for a refusal), relayed verbatim because
- *   it names the setting to change or the panel to use instead;
- * - nothing saved, and it returned null: the scheduler failed;
- * - the lookup failed: unknown, and the agent is told to list before retrying.
- */
+async function lookupReceipt(deps: SchedulerToolDeps, taskId: string, target?: string) {
+  let detail = ""
+  try {
+    const task = await deps.getTask(taskId, target)
+    if (task?.id === taskId) return { ok: true, task } as const
+  } catch (error) {
+    detail = ` (${messageOf(error)})`
+  }
+  return {
+    ok: false,
+    reason: "unknown",
+    taskId,
+    ...(target ? { target } : {}),
+    error: `Task ${taskId} has not been confirmed on the original scheduler${detail}. It may still be created. Do not create it again. Check it with list using the same taskId and target.`,
+  } as const
+}
+
 async function describeFailedCreate(
   deps: SchedulerToolDeps,
   taskId: string,
-  thrown: { error: unknown } | undefined
+  failure: unknown,
+  target?: string
 ): Promise<SchedulerToolResult> {
-  // The store behind a null keeps its reason to itself; a throw carries one.
-  const because = thrown ? ` (${messageOf(thrown.error)})` : ""
-  let saved: ScheduledTask | null
-  try {
-    saved = await deps.getTask(taskId)
-  } catch (lookupError) {
-    return {
-      ok: false,
-      reason: "unknown",
-      taskId,
-      error:
-        `Creating the task failed${because}, and checking whether task ${taskId} was saved ` +
-        `failed too (${messageOf(lookupError)}). List the tasks before creating it again.`,
-    }
+  const code =
+    failure && typeof failure === "object" && "code" in failure ? failure.code : undefined
+  if (code === "TASK_WRITE_REFUSED")
+    return { ok: false, reason: "policy", error: messageOf(failure) }
+  if (code === "SCHEDULE_FAILED")
+    return { ok: false, reason: "failed", taskId, error: messageOf(failure) }
+  const receipt = await lookupReceipt(deps, taskId, target)
+  if (!receipt.ok) {
+    if (wasCancelled(failure)) return { ...receipt, reason: "cancelled" }
+    return receipt
   }
-  if (saved) {
-    return {
-      ok: true,
-      action: "create",
-      taskId: saved.id,
-      name: saved.name,
-      scheduled: false,
-      warning:
-        `The task was saved but could not be scheduled yet${because}. The scheduler arms it ` +
-        "the next time it starts. Do not create it again.",
-    }
-  }
-  if (thrown) return { ok: false, reason: "policy", error: messageOf(thrown.error) }
+  const saved = receipt.task
+  const started = saved.runCount > 0 || !!saved.lastRunAt
+  const unarmed = !started && code === "TASK_SAVED_NOT_SCHEDULED"
+  const detail = started
+    ? "The scheduler has already recorded a run of this task."
+    : unarmed
+      ? "The task was saved but could not be scheduled."
+      : "The task is saved. Its next execution has not been confirmed."
   return {
-    ok: false,
-    reason: "failed",
-    error: "The scheduler did not create the task, and nothing was saved. It is safe to try again.",
+    ok: true,
+    action: "create",
+    taskId: saved.id,
+    name: saved.name,
+    status: saved.status,
+    runCount: saved.runCount,
+    lastRunAt: saved.lastRunAt ?? null,
+    nextRunAt: saved.nextRunAt ?? null,
+    ...(started ? { started: true } : {}),
+    ...(unarmed ? { scheduled: false } : {}),
+    warning: `${detail}${failure && !started ? " (" + messageOf(failure) + ")" : ""} Do not create it again.`,
   }
-}
-
-async function findTask(deps: SchedulerToolDeps, taskId: string): Promise<ScheduledTask | null> {
-  return (await deps.listTasks()).find((task) => task.id === taskId) ?? null
 }
 
 /** `delete_scheduled_task` — the user approves each call before it runs. */
 export async function deleteScheduledTask(
   args: TaskIdArgs,
-  deps: SchedulerToolDeps
+  deps: SchedulerToolDeps,
+  caller: SchedulerToolCaller = {}
 ): Promise<SchedulerToolResult> {
-  const refused = await refuseWhenAgentToolsDisabled(deps)
+  const target = await deps.bindTarget?.()
+  const refused = await refuseWhenAgentToolsDisabled(deps, target)
+  if (caller.signal?.aborted) return CANCELLED
   if (refused) return refused
   if (!nonEmpty(args.taskId)) return { ok: false, error: "taskId is required" }
-  const task = await findTask(deps, args.taskId)
+  const task = await deps.getTask(args.taskId, target)
+  if (caller.signal?.aborted) return CANCELLED
   if (!task) {
     return { ok: false, error: `No scheduled task with id ${args.taskId}. List the tasks first.` }
   }
-  // Made as the plugin (`ctx.userScheduler`'s default actor), not as the
-  // agent. The host's mutate gate refuses an AGENT write while
-  // `agentAutoCreate` is off, because it reads an agent write as unattended;
-  // this one is not: the user approves every call (`requiresApproval`), and
-  // `refuseWhenAgentToolsDisabled` above already applied the agent switch. The
-  // plugin-actor gate still refuses script tasks while they are off and types
-  // the host cannot run.
-  const deleted = await deps.deleteTask(task.id)
+  const deleted = await deps.deleteTask(task.id, mutationOptions(caller, target))
   if (!deleted) return { ok: false, error: `The scheduler did not delete task ${task.id}.` }
   return { ok: true, action: "delete", taskId: task.id, name: task.name }
 }
@@ -438,12 +480,16 @@ export async function deleteScheduledTask(
 /** `run_scheduled_task` — the user approves each call; `script` tasks are refused. */
 export async function runScheduledTask(
   args: TaskIdArgs,
-  deps: SchedulerToolDeps
+  deps: SchedulerToolDeps,
+  caller: SchedulerToolCaller = {}
 ): Promise<SchedulerToolResult> {
-  const refused = await refuseWhenAgentToolsDisabled(deps)
+  const target = await deps.bindTarget?.()
+  const refused = await refuseWhenAgentToolsDisabled(deps, target)
+  if (caller.signal?.aborted) return CANCELLED
   if (refused) return refused
   if (!nonEmpty(args.taskId)) return { ok: false, error: "taskId is required" }
-  const task = await findTask(deps, args.taskId)
+  const task = await deps.getTask(args.taskId, target)
+  if (caller.signal?.aborted) return CANCELLED
   if (!task) {
     return { ok: false, error: `No scheduled task with id ${args.taskId}. List the tasks first.` }
   }
@@ -454,8 +500,10 @@ export async function runScheduledTask(
       error: `"${task.name}" is a ${task.type} task. Agents cannot run those; the user can run it from the scheduler panel.`,
     }
   }
-  // Made as the plugin for the same reason as the delete above.
-  const execution = await deps.runTaskNow(task.id, { triggerSource: "run-now" })
+  const execution = await deps.runTaskNow(task.id, {
+    ...mutationOptions(caller, target),
+    triggerSource: "run-now",
+  })
   if (!execution) return { ok: false, error: `The scheduler did not start task ${task.id}.` }
   return {
     ok: true,
@@ -481,7 +529,8 @@ export function createSchedulerTools(deps: SchedulerToolDeps) {
     try {
       return await fn()
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      if (wasCancelled(error)) return CANCELLED
+      return { ok: false, error: messageOf(error) }
     }
   }
 
@@ -491,12 +540,23 @@ export function createSchedulerTools(deps: SchedulerToolDeps) {
       definition: {
         name: MANAGE_TOOL,
         description:
-          "List the user's scheduled tasks, or create one to schedule follow-up agent work (chat/agent/skill/goal/plan/agent-team/external-agent) on a cron/interval/once/event trigger. Creation follows the user's scheduler permission policy and may be refused with a reason to relay. Script tasks cannot be created by agents. To delete or run a task use delete_scheduled_task / run_scheduled_task.",
+          "List the user's scheduled tasks, or create one to schedule follow-up agent work (chat/agent/skill/goal/plan/agent-team/external-agent) on a cron/interval/once/event trigger. Creation follows the user's scheduler permission policy and may be refused with a reason to relay. If creation is unconfirmed, use list with the returned taskId and target to check it. Never repeat the create request on an empty lookup. Script tasks cannot be created by agents. To delete or run a task use delete_scheduled_task / run_scheduled_task.",
         requiresApproval: false,
         parametersSchema: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["list", "create"] },
+            taskId: {
+              type: "string",
+              minLength: 1,
+              description: "For list, verify this single task after an unconfirmed create.",
+            },
+            target: {
+              type: "string",
+              minLength: 1,
+              description:
+                "For receipt verification, use the target returned by the original create.",
+            },
             name: { type: "string", description: "Task name (create)" },
             description: { type: "string" },
             taskType: {
@@ -536,9 +596,7 @@ export function createSchedulerTools(deps: SchedulerToolDeps) {
       },
       execute: (args: Record<string, unknown>, callCtx: PluginToolContext) =>
         guard(() =>
-          runSchedulerToolAction(args as unknown as ManageScheduledTaskArgs, deps, {
-            ...(callCtx.sessionId ? { sessionId: callCtx.sessionId } : {}),
-          })
+          runSchedulerToolAction(args as unknown as ManageScheduledTaskArgs, deps, callCtx)
         ),
     }),
     definePluginTool({
@@ -550,8 +608,8 @@ export function createSchedulerTools(deps: SchedulerToolDeps) {
         requiresApproval: true,
         parametersSchema: TASK_ID_SCHEMA,
       },
-      execute: (args: Record<string, unknown>) =>
-        guard(() => deleteScheduledTask(args as TaskIdArgs, deps)),
+      execute: (args: Record<string, unknown>, callCtx: PluginToolContext) =>
+        guard(() => deleteScheduledTask(args as TaskIdArgs, deps, callCtx)),
     }),
     definePluginTool({
       name: RUN_TOOL,
@@ -564,8 +622,8 @@ export function createSchedulerTools(deps: SchedulerToolDeps) {
         timeoutMs: 600_000,
         parametersSchema: TASK_ID_SCHEMA,
       },
-      execute: (args: Record<string, unknown>) =>
-        guard(() => runScheduledTask(args as TaskIdArgs, deps)),
+      execute: (args: Record<string, unknown>, callCtx: PluginToolContext) =>
+        guard(() => runScheduledTask(args as TaskIdArgs, deps, callCtx)),
     }),
   ]
 }
