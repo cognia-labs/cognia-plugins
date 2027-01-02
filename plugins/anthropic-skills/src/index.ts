@@ -11,7 +11,7 @@
  * Registration is declarative: `manifest.skills` is walked by the plugin
  * manager's overlay dispatch on enable and dropped on disable. The host's
  * `resolveSkillMarkdown` returns an inline body verbatim and the skills bridge
- * folds it into the system prompt of a conversation that turned the skill on.
+ * includes the selected skill in the next send.
  *
  * Activation is lazy (`onCommand:skill`): nothing runs for users who never
  * enable the plugin or type `/skill`.
@@ -139,7 +139,9 @@ export function renderSkillList(t: SkillListTranslate): string {
   const lines = [`### ${t("skill.title")}`, "", t("skill.intro"), ""]
   for (const skill of STARTER_SKILLS) {
     const key = SKILL_MESSAGE_KEYS[skill.id]
-    lines.push(t("skill.item", { name: t(`${key}.name`), description: t(`${key}.description`) }))
+    const localized = t(`${key}.name`)
+    const name = localized === skill.name ? skill.name : `${localized} (${skill.name})`
+    lines.push(t("skill.item", { name, description: t(`${key}.description`) }))
   }
   lines.push("", t("skill.howTo"))
   return lines.join("\n")

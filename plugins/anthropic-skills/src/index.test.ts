@@ -84,6 +84,18 @@ describe("anthropic-skills (Starter Skills)", () => {
     expect(message).toContain("`@skill:`")
   })
 
+  it.each(["en", "zh-CN"] as const)(
+    "lists every searchable skill name and next-send scope in %s",
+    (locale) => {
+      const message = renderSkillList(translator(locale))
+      for (const skill of STARTER_SKILLS) expect(message).toContain(skill.name)
+      expect(message).toMatch(locale === "en" ? /next message only/i : /仅对下一条消息生效/)
+      expect(manifestJson.i18n.locales[locale]["manifest.description"]).toMatch(
+        locale === "en" ? /next message only/i : /仅对下一条消息生效/
+      )
+    }
+  )
+
   it("has a matching zh-CN key for every en key", () => {
     expect(Object.keys(manifestJson.i18n.locales["zh-CN"]).sort()).toEqual(
       Object.keys(manifestJson.i18n.locales.en).sort()
