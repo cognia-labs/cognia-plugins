@@ -12,7 +12,7 @@ jest.mock("./pdf-engine", () => ({
     verifiedValues: { name: "After" },
     inspection: { pageCount: 1, fields: [], warnings: [] },
   })),
-  extractPdfPages: jest.fn(async () => Uint8Array.from([7])),
+  extractPdfPages: jest.fn(async () => ({ bytes: Uint8Array.from([7]), expectedPageCount: 2 })),
   pdfFieldValueMatches: jest.fn(() => true),
 }))
 
@@ -114,6 +114,14 @@ it("forwards per-source passwords and page selections to pdf_extract_pages", asy
   const tools = createPdfTools(ctx)
   const extract = tools.find((tool) => tool.name === "pdf_extract_pages")!
 
+  jest.mocked((await import("./pdf-engine")).inspectPdf).mockResolvedValueOnce({
+    pageCount: 2,
+    encrypted: false,
+    signed: false,
+    fields: [],
+    metadata: {},
+    warnings: [],
+  })
   await extract.execute(
     { sources: [{ handle: "h1", includePages: [1, 2], password: "pw" }], title: "Sel" },
     TOOL_CTX as never

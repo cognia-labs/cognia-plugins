@@ -63,8 +63,14 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
 
   async function createArtifact(
     document: PdfArtifactDocument,
-    options: { sessionId?: string; messageId?: string; userInitiated?: boolean }
+    options: {
+      sessionId?: string
+      messageId?: string
+      signal?: AbortSignal
+      userInitiated?: boolean
+    }
   ) {
+    options.signal?.throwIfAborted()
     const artifactId = await ctx.artifact.createArtifact({
       title: document.title,
       content: JSON.stringify(document),
@@ -74,6 +80,7 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       schemaVersion: PDF_SCHEMA_VERSION,
       sessionId: options.sessionId,
       messageId: options.messageId,
+      ...(options.signal && { signal: options.signal }),
       metadata: {
         sourceOrigin: "tool",
         // Agent tool calls create artifacts on the model's behalf; only the
@@ -93,7 +100,9 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       password?: string
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const file = input.handle
         ? await ctx.files.readAttachment(input.handle)
         : (
@@ -102,6 +111,7 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
               maxBytes: PDF_MAX_BYTES,
             })
           )[0]
+      input.signal?.throwIfAborted()
       if (!file) return { ok: false as const, cancelled: true as const }
       if (file.bytes.byteLength > PDF_MAX_BYTES) {
         return {
@@ -116,6 +126,7 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
         password: input.password,
         sessionId: input.sessionId,
         messageId: input.messageId,
+        signal: input.signal,
       })
     },
 
@@ -127,9 +138,12 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       password?: string
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
       userInitiated?: boolean
     }) => {
+      input.signal?.throwIfAborted()
       const inspection = await inspectPdf(input.bytes, input.password)
+      input.signal?.throwIfAborted()
       const title =
         input.title?.trim() ||
         (input.filename ? stripExtension(input.filename) : "") ||
@@ -162,11 +176,15 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       values: Record<string, PdfFieldValue>
       password?: string
       changeDescription?: string
+      agentAuthored?: boolean
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const { document } = readArtifact(input.artifactId)
       const filled = await fillPdfFields(base64ToBytes(document.dataBase64), input.values, {
         password: input.password,
       })
+      input.signal?.throwIfAborted()
       const updated = createPdfArtifactDocument({
         ...document,
         bytes: filled.bytes,
@@ -176,13 +194,18 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       const artifact = ctx.artifact.updateArtifact(input.artifactId, {
         content: JSON.stringify(updated),
         expectedVersion: input.expectedVersion,
+        agentAuthored: input.agentAuthored,
         changeDescription: input.changeDescription ?? ctx.i18n.t("history.fill"),
       })
-      ctx.artifact.openArtifact(input.artifactId)
+      const staged =
+        artifact.staged ??
+        (artifact.version === input.expectedVersion ? ("unchanged" as const) : ("applied" as const))
+      if (staged === "applied") ctx.artifact.openArtifact(input.artifactId)
       return {
         ok: true as const,
         artifactId: input.artifactId,
         version: artifact.version,
+        staged,
         verifiedValues: filled.verifiedValues,
       }
     },
@@ -192,7 +215,9 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       title: string
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       if (input.sources.length === 0) throw new Error("At least one PDF source is required.")
       const sources = await Promise.all(
         input.sources.map(async (source) => ({
@@ -201,8 +226,16 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
           ...(source.password ? { password: source.password } : {}),
         }))
       )
-      const bytes = await extractPdfPages(sources)
+      input.signal?.throwIfAborted()
+      const { bytes, expectedPageCount } = await extractPdfPages(sources)
+      input.signal?.throwIfAborted()
       const inspection = await inspectPdf(bytes)
+      input.signal?.throwIfAborted()
+      if (inspection.pageCount !== expectedPageCount) {
+        throw new Error(
+          `PDF extraction expected ${expectedPageCount} pages, got ${inspection.pageCount}.`
+        )
+      }
       const document = createPdfArtifactDocument({ title: input.title, bytes, inspection })
       const artifactId = await createArtifact(document, input)
       return { ok: true as const, artifactId, inspection }
@@ -262,8 +295,11 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       pageRange?: string
       format?: "markdown" | "text" | "blocks"
       languages?: string[]
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const bytes = await readSourceBytes(input)
+      input.signal?.throwIfAborted()
       const result = await ctx.ocr.extract({
         source: {
           kind: "blob",
@@ -294,13 +330,20 @@ export function createPdfRuntime(ctx: PdfPluginContext) {
       return { ok: true as const, artifactId }
     },
 
-    exportPdf: async (artifactId: string, suggestedName?: string, password?: string) => {
+    exportPdf: async (
+      artifactId: string,
+      suggestedName?: string,
+      password?: string,
+      signal?: AbortSignal
+    ) => {
+      signal?.throwIfAborted()
       const { document } = readArtifact(artifactId)
       const bytes = base64ToBytes(document.dataBase64)
       // Re-open validation only makes sense for documents we can parse; encrypted
       // bytes without a password are exported as stored.
       if (!document.inspection.encrypted || password) {
         const reopened = await inspectPdf(bytes, password)
+        signal?.throwIfAborted()
         if (reopened.pageCount !== document.inspection.pageCount) {
           return {
             ok: false as const,

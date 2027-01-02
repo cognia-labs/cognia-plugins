@@ -457,25 +457,33 @@ export async function fillPdfFields(
 
 export async function extractPdfPages(
   sources: Array<{ bytes: Uint8Array; includePages?: number[]; password?: string }>
-): Promise<Uint8Array> {
+): Promise<{ bytes: Uint8Array; expectedPageCount: number }> {
   if (sources.length === 0) throw new Error("At least one PDF source is required.")
   const doc = await loadPdf(sources[0].bytes, sources[0].password)
   try {
-    const entries = sources.map((source, index) => ({
-      document: index === 0 ? null : source.bytes,
-      ...(source.includePages
-        ? {
-            includePages: source.includePages.map((page) => {
-              if (!Number.isInteger(page) || page < 1) {
-                throw new Error(`Invalid PDF page number: ${page}`)
-              }
-              return page - 1
-            }),
-          }
-        : {}),
-      ...(source.password ? { password: source.password } : {}),
-    }))
-    return new Uint8Array(await doc.extractPages(entries))
+    const entries: Parameters<PdfDocumentLike["extractPages"]>[0] = []
+    let expectedPageCount = 0
+    for (const [index, source] of sources.entries()) {
+      const file = index === 0 ? doc : await loadPdf(source.bytes, source.password)
+      const total = file.numPages
+      if (index !== 0) await file.loadingTask.destroy()
+      if (source.includePages?.length === 0)
+        throw new Error(`PDF source ${index + 1} has an empty page selection.`)
+      const pages = source.includePages?.map((page) => {
+        if (!Number.isInteger(page) || page < 1 || page > total)
+          throw new Error(
+            `Invalid PDF page number for source ${index + 1}: ${page} (expected 1–${total}).`
+          )
+        return page - 1
+      })
+      expectedPageCount += pages ? new Set(pages).size : total
+      entries.push({
+        document: index === 0 ? null : source.bytes,
+        ...(pages ? { includePages: pages } : {}),
+        ...(source.password ? { password: source.password } : {}),
+      })
+    }
+    return { bytes: new Uint8Array(await doc.extractPages(entries)), expectedPageCount }
   } finally {
     await doc.loadingTask.destroy()
   }

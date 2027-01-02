@@ -10,6 +10,7 @@ jest.mock("./pdf-engine", () => ({
 import * as pdfEngine from "./pdf-engine"
 import { PDF_ARTIFACT_KIND, PDF_MAX_BYTES } from "./model"
 import manifestJson from "../plugin.json"
+import { createPdfTools } from "./tools"
 import { createPdfRuntime, normalizePdfName, type PdfPluginContext } from "./runtime"
 
 const EN = manifestJson.i18n.locales.en as Record<string, string>
@@ -129,7 +130,10 @@ beforeEach(() => {
     verifiedValues: { name: "After" },
     inspection: { ...INSPECTION, fields: [{ ...INSPECTION.fields[0], value: "After" }] },
   })
-  extractPdfPages.mockReset().mockResolvedValue(Uint8Array.from([7, 8, 9]))
+  extractPdfPages.mockReset().mockResolvedValue({
+    bytes: Uint8Array.from([7, 8, 9]),
+    expectedPageCount: 2,
+  })
 })
 
 it("imports, fills, validates, previews, and exports a PDF artifact", async () => {
@@ -233,6 +237,7 @@ it("combines attachment and artifact sources into a new artifact", async () => {
   const { ctx } = context()
   const runtime = createPdfRuntime(ctx)
   await runtime.importPdf({})
+  inspectPdf.mockResolvedValueOnce({ ...INSPECTION, pageCount: 2 })
   await expect(
     runtime.extract({
       sources: [{ handle: "h1", includePages: [1] }, { artifactId: "pdf-1" }],
@@ -371,3 +376,88 @@ it("rejects missing and foreign artifacts", async () => {
   })
   expect(() => runtime.inspect("foreign")).toThrow("not a Cognia PDF")
 })
+
+it("requests artifact review for tool edits and returns the pending receipt unchanged", async () => {
+  const { ctx } = context()
+  await createPdfRuntime(ctx).importPdf({ sessionId: "s" })
+  const artifactId = "pdf-1"
+  const api = (ctx as { artifact: import("@cognia/plugin-sdk").PluginArtifactAPI }).artifact
+  const current = api.getArtifact(artifactId)!
+  const write = jest
+    .spyOn(api, "updateArtifact")
+    .mockReturnValueOnce({ ...current, staged: "review" })
+  jest.mocked(api.openArtifact).mockClear()
+  const tool = createPdfTools(ctx as never).find((entry) => entry.name === "pdf_fill_form")!
+  const receipt = await tool.execute(
+    { artifactId, expectedVersion: 1, values: { name: "After" } },
+    { signal: new AbortController().signal } as never
+  )
+  expect(write).toHaveBeenCalledWith(
+    artifactId,
+    expect.objectContaining({ agentAuthored: true, expectedVersion: 1 })
+  )
+  expect(receipt).toMatchObject({ ok: true, artifactId, version: 1, staged: "review" })
+  expect(api.openArtifact).not.toHaveBeenCalled()
+  expect(api.getArtifact(artifactId)).toEqual(current)
+})
+
+it.each([
+  ["pdf_import", { handle: "file" }],
+  ["pdf_fill_form", { artifactId: "pdf-1", expectedVersion: 1, values: { name: "After" } }],
+  ["pdf_extract_pages", { title: "Pages", sources: [{ handle: "file" }] }],
+  ["pdf_export", { artifactId: "pdf-1" }],
+  ["pdf_extract_text", { artifactId: "pdf-1" }],
+] as const)("cancels %s before dispatching a write or OCR", async (name, args) => {
+  const { ctx, artifacts, updateArtifact, ocrExtract, save } = context()
+  await createPdfRuntime(ctx).importPdf({ sessionId: "s" })
+  const tool = createPdfTools(ctx).find((entry) => entry.name === name)!
+  const controller = new AbortController()
+  const pending = tool.execute(args, { signal: controller.signal } as never)
+  controller.abort()
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+  expect(artifacts.size).toBe(1)
+  expect(updateArtifact).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  expect(ocrExtract).not.toHaveBeenCalled()
+})
+
+it("never commits an extraction with fewer pages than selected", async () => {
+  const { ctx, artifacts } = context()
+  extractPdfPages.mockResolvedValueOnce({ bytes: Uint8Array.of(9), expectedPageCount: 2 })
+  await expect(
+    createPdfRuntime(ctx).extract({
+      sources: [{ handle: "h1", includePages: [1, 2] }],
+      title: "Selection",
+    })
+  ).rejects.toThrow(/expected 2.*1/i)
+  expect(artifacts.size).toBe(0)
+})
+
+it.each([
+  ["import", 0, { handle: "x" }],
+  ["extract", 3, { title: "Pages", sources: [{ handle: "x" }] }],
+] as const)(
+  "%s forwards cancellation through the Host's asynchronous owner lookup",
+  async (_verb, index, args) => {
+    const { ctx } = context()
+    if (index === 3) inspectPdf.mockResolvedValueOnce({ ...INSPECTION, pageCount: 2 })
+    const control = new AbortController()
+    const api = (
+      ctx as unknown as { artifact: { createArtifact: jest.Mock; openArtifact: jest.Mock } }
+    ).artifact
+    const commit = jest.fn(() => "should-not-exist")
+    api.createArtifact.mockImplementationOnce(async (options: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      control.abort()
+      options.signal?.throwIfAborted()
+      return commit()
+    })
+    const tool = createPdfTools(ctx as never)[index]
+    await expect(
+      tool.execute(args, { sessionId: "chat-a", signal: control.signal } as never)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(api.createArtifact.mock.calls[0][0].signal).toBe(control.signal)
+    expect(commit).not.toHaveBeenCalled()
+    expect(api.openArtifact).not.toHaveBeenCalled()
+  }
+)

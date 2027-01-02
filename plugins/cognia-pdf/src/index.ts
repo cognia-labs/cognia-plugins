@@ -57,6 +57,7 @@ export default definePlugin({
                 bytes: new Uint8Array(source.content),
                 filename: source.filename,
                 userInitiated: true,
+                signal: ctx.lifecycle.signal,
               }),
             }
           } catch (error) {

@@ -1,5 +1,4 @@
 import { definePluginTool, type PluginToolRegistration } from "@cognia/plugin-sdk"
-import type { PdfFieldValue } from "./pdf-engine"
 import { createPdfRuntime, type PdfExtractSource, type PdfPluginContext } from "./runtime"
 
 export const PDF_TOOL_NAMES = [
@@ -62,6 +61,7 @@ export function createPdfTools(ctx: PdfPluginContext): PluginToolRegistration[] 
           ...(args as { handle?: string; title?: string; password?: string }),
           sessionId: toolCtx.sessionId,
           messageId: toolCtx.messageId,
+          signal: toolCtx.signal,
         }),
     }),
     definePluginTool({
@@ -97,16 +97,12 @@ export function createPdfTools(ctx: PdfPluginContext): PluginToolRegistration[] 
         },
         timeoutMs: PDF_PROCESSING_TIMEOUT_MS,
       },
-      execute: async (args) =>
-        runtime.fill(
-          args as {
-            artifactId: string
-            expectedVersion: number
-            values: Record<string, PdfFieldValue>
-            password?: string
-            changeDescription?: string
-          }
-        ),
+      execute: async (args, tc) =>
+        runtime.fill({
+          ...(args as Parameters<typeof runtime.fill>[0]),
+          agentAuthored: true,
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: PDF_TOOL_NAMES[3],
@@ -114,7 +110,8 @@ export function createPdfTools(ctx: PdfPluginContext): PluginToolRegistration[] 
         name: PDF_TOOL_NAMES[3],
         description:
           "Extract or combine selected pages from PDF sources — authorized attachments " +
-          "(handle) or existing PDF artifacts (artifactId) — into a new artifact.",
+          "(handle) or existing PDF artifacts (artifactId) — into a new artifact. " +
+          "Selection is one-based, deduplicated and kept in each source's page order.",
         parametersSchema: {
           type: "object",
           properties: {
@@ -148,6 +145,7 @@ export function createPdfTools(ctx: PdfPluginContext): PluginToolRegistration[] 
           ...(args as { sources: PdfExtractSource[]; title: string }),
           sessionId: toolCtx.sessionId,
           messageId: toolCtx.messageId,
+          signal: toolCtx.signal,
         }),
     }),
     definePluginTool({
@@ -170,16 +168,11 @@ export function createPdfTools(ctx: PdfPluginContext): PluginToolRegistration[] 
         },
         timeoutMs: OCR_TIMEOUT_MS,
       },
-      execute: async (args) =>
-        runtime.extractText(
-          args as {
-            artifactId?: string
-            handle?: string
-            pageRange?: string
-            format?: "markdown" | "text" | "blocks"
-            languages?: string[]
-          }
-        ),
+      execute: async (args, tc) =>
+        runtime.extractText({
+          ...(args as Parameters<typeof runtime.extractText>[0]),
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: PDF_TOOL_NAMES[5],
@@ -233,9 +226,9 @@ export function createPdfTools(ctx: PdfPluginContext): PluginToolRegistration[] 
         },
         timeoutMs: FILE_DIALOG_TIMEOUT_MS,
       },
-      execute: async (args) => {
+      execute: async (args, tc) => {
         const input = args as { artifactId: string; suggestedName?: string; password?: string }
-        return runtime.exportPdf(input.artifactId, input.suggestedName, input.password)
+        return runtime.exportPdf(input.artifactId, input.suggestedName, input.password, tc.signal)
       },
     }),
   ]

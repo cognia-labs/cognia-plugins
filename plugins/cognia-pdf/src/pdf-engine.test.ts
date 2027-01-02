@@ -283,7 +283,8 @@ describe("PDF engine public file seam", () => {
   it("extracts an explicit page selection into a reopenable PDF", async () => {
     const extracted = await extractPdfPages([{ bytes: Uint8Array.from([1]), includePages: [2] }])
 
-    await expect(inspectPdf(extracted)).resolves.toMatchObject({ pageCount: 1 })
+    expect(extracted.expectedPageCount).toBe(1)
+    await expect(inspectPdf(extracted.bytes)).resolves.toMatchObject({ pageCount: 1 })
   })
 
   it("threads per-source passwords through extractPages entries", async () => {
@@ -499,3 +500,28 @@ describe("PDF canvas render session", () => {
     expect(isRenderCancelled(new Error("boom"))).toBe(false)
   })
 })
+
+it.each([
+  [[{ bytes: Uint8Array.of(1), includePages: [1, 3] }], /source 1.*3.*2/],
+  [
+    [{ bytes: Uint8Array.of(1) }, { bytes: Uint8Array.of(3), includePages: [1, 2] }],
+    /source 2.*2.*1/,
+  ],
+  [[{ bytes: Uint8Array.of(1), includePages: [] }], /source 1.*empty/],
+] as const)(
+  "rejects invalid page selections before extracting any source",
+  async (sources, error) => {
+    const first = installPdfDocument(Uint8Array.of(1))
+    getDocument.mockImplementationOnce(() => ({ promise: Promise.resolve(first) }))
+    await expect(
+      extractPdfPages(
+        sources.map((s) => ({
+          bytes: s.bytes,
+          ...("includePages" in s ? { includePages: [...s.includePages] } : {}),
+        }))
+      )
+    ).rejects.toThrow(error)
+    expect(first.extractPages).not.toHaveBeenCalled()
+    expect(first.loadingTask.destroy).toHaveBeenCalledTimes(1)
+  }
+)

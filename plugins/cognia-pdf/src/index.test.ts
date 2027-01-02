@@ -145,3 +145,24 @@ it("releases every registration through the lifecycle ledger", async () => {
   expect(env.importerDispose).toHaveBeenCalled()
   expect(env.toolDispose).toHaveBeenCalledTimes(PDF_TOOL_NAMES.length)
 })
+
+it("cancels a user import when its plugin is disposed during artifact ownership lookup", async () => {
+  const env = context()
+  const controller = new AbortController()
+  env.ctx.lifecycle.signal = controller.signal
+  await definition.activate?.(env.ctx as never)
+  const commit = jest.fn(() => "should-not-exist")
+  env.createArtifact.mockImplementationOnce(async (options) => {
+    await Promise.resolve()
+    controller.abort()
+    ;(options as { signal?: AbortSignal }).signal?.throwIfAborted()
+    return commit()
+  })
+  const result = await env.registerImporter.mock.calls[0][0].import({
+    content: new Uint8Array([1]).buffer,
+    filename: "synthetic.pdf",
+  })
+  expect(result).toMatchObject({ success: false })
+  expect(commit).not.toHaveBeenCalled()
+  expect(env.ctx.artifact.openArtifact).not.toHaveBeenCalled()
+})

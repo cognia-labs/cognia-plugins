@@ -2,7 +2,7 @@
   "id": "cognia-pdf",
   "name": "Cognia PDF",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Plugin-owned native PDF inspection, form filling, page extraction, preview, validation, and export.",
   "descriptionKey": "manifest.description",
