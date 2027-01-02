@@ -109,7 +109,8 @@ const definition = definePlugin({
     /** Privacy mode's only copy: the latest capture, never written to storage. */
     let memoryLatest: ClipboardEntry | null = null
     let pollHandle: ReturnType<typeof setInterval> | null = null
-    let disposed = false
+    let polling: AbortController | null = null
+    let reading = false
     /** Last poll failure, so a persistently failing read logs once, not every tick. */
     let lastPollError: string | null = null
     /**
@@ -137,13 +138,24 @@ const definition = definePlugin({
     const readBuffer = async (): Promise<ClipboardEntry[]> => {
       await writes
       const raw = await ctx.storage.getSecure<ClipboardEntry[]>(BUFFER_KEY)
-      return Array.isArray(raw) ? raw : []
+      if (raw === undefined) return []
+      if (
+        !Array.isArray(raw) ||
+        !raw.every((entry) => typeof entry?.text === "string" && Number.isFinite(entry.capturedAt))
+      ) {
+        throw new TypeError("Invalid clipboard history")
+      }
+      return raw
     }
 
     /** Write in order; false when a clear overtook the work that asked for it. */
-    const writeBuffer = (buffer: ClipboardEntry[], startedAt: number): Promise<boolean> => {
+    const writeBuffer = (
+      buffer: ClipboardEntry[],
+      startedAt: number,
+      signal?: AbortSignal
+    ): Promise<boolean> => {
       const write = writes.then(async () => {
-        if (startedAt !== clears) return false
+        if (startedAt !== clears || signal?.aborted) return false
         await ctx.storage.setSecure(BUFFER_KEY, buffer)
         return true
       })
@@ -175,7 +187,8 @@ const definition = definePlugin({
     /** Record `text`; returns whether it was new and whether it was persisted. */
     const pushIfNew = async (
       cfg: ClipboardHistoryConfig,
-      text: string
+      text: string,
+      signal?: AbortSignal
     ): Promise<{ added: boolean; persisted: boolean }> => {
       if (!text) return { added: false, persisted: false }
       endPrivacyUnless(cfg)
@@ -189,53 +202,51 @@ const definition = definePlugin({
       const add = adds.then(async () => {
         const buffer = await readBuffer()
         if (buffer[buffer.length - 1]?.text === text) return false
-        return writeBuffer([...buffer, entry].slice(-cfg.maxEntries), startedAt)
+        return writeBuffer([...buffer, entry].slice(-cfg.maxEntries), startedAt, signal)
       })
       adds = settled(add)
       const persisted = await add
       return { added: persisted, persisted }
     }
 
-    const pollClipboard = async (): Promise<void> => {
+    const pollClipboard = async (signal: AbortSignal): Promise<void> => {
+      if (reading) return
+      reading = true
       const startedAt = clears
-      const startedPrivate = config.privacyMode
-      const text = await ctx.clipboard.readText()
-      if (disposed || text === lastPolledText) return
-      // Read before a clear or before privacy mode ended: seen, but not kept.
-      const outdated = startedAt !== clears || (startedPrivate && !config.privacyMode)
-      if (!outdated) await pushIfNew(config, text)
-      lastPolledText = text
+      try {
+        const text = await ctx.clipboard.readText()
+        if (text !== lastPolledText) {
+          if (!signal.aborted && startedAt === clears) await pushIfNew(config, text, signal)
+          lastPolledText = text
+        }
+        lastPollError = null
+      } catch (err) {
+        if (signal.aborted) return
+        const message = err instanceof Error ? err.message : String(err)
+        if (message === lastPollError) return
+        lastPollError = message
+        ctx.logger.warn(`clipboard-history poll failed: ${message}`)
+      } finally {
+        reading = false
+      }
     }
 
     const stopPolling = () => {
-      if (pollHandle) clearInterval(pollHandle)
+      polling?.abort()
+      polling = null
+      if (pollHandle !== null) clearInterval(pollHandle)
       pollHandle = null
     }
 
     const startPolling = () => {
       stopPolling()
       if (config.pollIntervalMs <= 0) return
-      pollHandle = setInterval(() => {
-        // The interval body runs detached — without the catch a rejected
-        // clipboard read/persist would be a silent unhandled rejection.
-        void pollClipboard().then(
-          () => {
-            lastPollError = null
-          },
-          (err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err)
-            if (message === lastPollError) return
-            lastPollError = message
-            ctx.logger.warn(`clipboard-history poll failed: ${message}`)
-          }
-        )
-      }, config.pollIntervalMs)
+      polling = new AbortController()
+      const { signal } = polling
+      pollHandle = setInterval(() => void pollClipboard(signal), config.pollIntervalMs)
     }
     startPolling()
-    ctx.lifecycle.onDispose(() => {
-      disposed = true
-      stopPolling()
-    }, "clipboard-history:poll")
+    ctx.lifecycle.onDispose(stopPolling, "clipboard-history:poll")
 
     // ADR-0127: rich chat card for `clipboard_history_list` (entries with
     // relative time + per-entry copy) instead of raw JSON.

@@ -2,7 +2,7 @@
   "id": "cognia-clipboard-tools",
   "name": "Clipboard Tools",
   "nameKey": "manifest.name",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "icon": "assets/icon.png",
   "description": "Read, write, inspect and clear the clipboard from agent tools and workflow nodes, through the host's permission-guarded clipboard API.",
   "descriptionKey": "manifest.description",

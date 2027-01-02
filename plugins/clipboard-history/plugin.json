@@ -2,7 +2,7 @@
   "id": "cognia-clipboard-history",
   "name": "Clipboard History",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Persist a rolling clipboard history (encrypted) and surface helpers to retrieve recent entries.",
   "descriptionKey": "manifest.description",

@@ -312,6 +312,76 @@ describe("clear, polling and adds share one order", () => {
     await dispose()
   })
 
+  it("retries a failed read against the original history and rejects an invalid buffer", async () => {
+    const { tools, getSecure, setSecure, dispose } = await activate()
+    const add = (text: string) => tools.clipboard_history_add({ text }, call())
+    await add("before-1")
+    await add("before-2")
+    getSecure.mockRejectedValueOnce(new Error("read unavailable"))
+    await expect(add("after")).rejects.toThrow("read unavailable")
+    getSecure.mockResolvedValueOnce({} as never)
+    await expect(add("after")).rejects.toThrow(/history/i)
+    expect(setSecure).toHaveBeenCalledTimes(2)
+    await add("after")
+    await add("after")
+    expect(await listed(tools)).toEqual(["before-1", "before-2", "after"])
+    await dispose()
+  })
+
+  it("serializes slow polling and only records samples in order", async () => {
+    jest.useFakeTimers()
+    const { readText, tools, dispose } = await activate({ pollIntervalMs: 1000 })
+    const pending = Promise.withResolvers<string>()
+    readText.mockReturnValueOnce(pending.promise).mockResolvedValue("new")
+    await jest.advanceTimersByTimeAsync(3500)
+    expect(readText).toHaveBeenCalledTimes(1)
+    pending.resolve("old")
+    await jest.advanceTimersByTimeAsync(1000)
+    expect(await listed(tools)).toEqual(["old", "new"])
+    await dispose()
+  })
+
+  it.each([
+    { pollIntervalMs: 0 },
+    { pollIntervalMs: 2000 },
+    { pollIntervalMs: 1000, privacyMode: true },
+  ])("invalidates a capture across %o", async (next) => {
+    jest.useFakeTimers()
+    const { readText, hooks, setSecure, tools, dispose } = await activate({ pollIntervalMs: 1000 })
+    const pending = Promise.withResolvers<string>()
+    readText.mockReturnValueOnce(pending.promise).mockResolvedValue("fresh")
+    await jest.advanceTimersByTimeAsync(1000)
+    hooks.onConfigChange(next)
+    pending.resolve("expired")
+    await jest.advanceTimersByTimeAsync(0)
+    expect(setSecure).not.toHaveBeenCalled()
+    const result = await tools.clipboard_history_list({}, call(next))
+    expect(result).toMatchObject({ entries: [] })
+    hooks.onConfigChange({ pollIntervalMs: 1000 })
+    await jest.advanceTimersByTimeAsync(1000)
+    expect(await listed(tools)).toEqual(["fresh"])
+    await dispose()
+  })
+
+  it("invalidates a capture waiting for the old buffer before dispatching a write", async () => {
+    jest.useFakeTimers()
+    const { readText, getSecure, setSecure, hooks, dispose } = await activate({
+      pollIntervalMs: 1000,
+    })
+    const pending = Promise.withResolvers<void>()
+    getSecure.mockImplementationOnce(async () => {
+      await pending.promise
+      return []
+    })
+    readText.mockResolvedValue("expired")
+    await jest.advanceTimersByTimeAsync(1000)
+    hooks.onConfigChange({ pollIntervalMs: 0 })
+    pending.resolve()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(setSecure).not.toHaveBeenCalled()
+    await dispose()
+  })
+
   it("a clear discards a poll in flight and is not undone by the next tick", async () => {
     jest.useFakeTimers()
     const { tools, readText, secureStore, dispose } = await activate({ pollIntervalMs: 1000 })

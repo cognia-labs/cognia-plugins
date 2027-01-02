@@ -268,6 +268,22 @@ describe("clipboard-tools (built-in)", () => {
       expect(clipboard.clear).toHaveBeenCalledTimes(1)
     })
 
+    it("forwards cancellation through tools and workflow node mutations", async () => {
+      const clipboard = makeClipboard()
+      const [, , write, clear] = createClipboardTools(clipboard)
+      const [, writeNode, clearNode] = createClipboardWorkflowNodes(clipboard)
+      const { signal } = new AbortController()
+      const step = { params: { text: "from node" }, signal }
+      await write.execute({ text: "tool" }, { config: {}, signal })
+      await clear.execute({}, { config: {}, signal })
+      await writeNode.execute(step as never)
+      await clearNode.execute(step as never)
+      expect(clipboard.writeText).toHaveBeenNthCalledWith(1, "tool", { signal })
+      expect(clipboard.writeText).toHaveBeenNthCalledWith(2, "from node", { signal })
+      expect(clipboard.clear).toHaveBeenNthCalledWith(1, { signal })
+      expect(clipboard.clear).toHaveBeenNthCalledWith(2, { signal })
+    })
+
     it("tools forward the argument object to the host", async () => {
       const clipboard = makeClipboard()
       const [, , writeTool, clearTool] = createClipboardTools(clipboard)
@@ -279,6 +295,29 @@ describe("clipboard-tools (built-in)", () => {
   describe("workflow nodes", () => {
     const step = (params: Record<string, unknown>) =>
       ({ runId: "r", workflowId: "w", stepId: "s", params, upstream: {} }) as never
+
+    it("fails workflow steps on clipboard errors but preserves empty data and tool envelopes", async () => {
+      const clipboard = makeClipboard()
+      const [read, write, clear] = createClipboardWorkflowNodes(clipboard)
+      await expect(read.execute(step({}))).resolves.toMatchObject({
+        output: { ok: true, content: "", hasText: false },
+      })
+      clipboard.hasText.mockRejectedValue(new DOMException("Permission denied", "NotAllowedError"))
+      clipboard.writeText.mockRejectedValue(new Error("Write unavailable"))
+      clipboard.clear.mockRejectedValue(new Error("Clear unavailable"))
+      await expect(read.execute(step({}))).rejects.toThrow(/Permission denied.*user gesture/)
+      await expect(write.execute(step({ text: "x" }))).rejects.toThrow("Write unavailable")
+      await expect(clear.execute(step({}))).rejects.toThrow("Clear unavailable")
+      const [statusTool, , writeTool] = createClipboardTools(clipboard)
+      await expect(run(statusTool)).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/Permission denied.*user gesture/),
+      })
+      await expect(run(writeTool, { text: "x" })).resolves.toEqual({
+        ok: false,
+        error: "Write unavailable",
+      })
+    })
 
     it("read node returns the same status the tool does", async () => {
       const clipboard = makeClipboard({

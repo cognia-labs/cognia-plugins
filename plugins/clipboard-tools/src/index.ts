@@ -33,7 +33,10 @@ import {
 import type { PluginNodeDef } from "@cognia/plugin-sdk"
 import manifestJson from "../plugin.json"
 
-type ClipboardAPI = PluginContext["clipboard"]
+type ClipboardAPI = Omit<PluginContext["clipboard"], "writeText" | "clear"> & {
+  writeText(text: string, options?: { signal: AbortSignal }): Promise<void>
+  clear(options?: { signal: AbortSignal }): Promise<void>
+}
 
 export interface ClipboardFailure {
   ok: false
@@ -75,6 +78,12 @@ export type ClipboardToolResult =
   | ClipboardFailure
 
 function failure(err: unknown): ClipboardFailure {
+  if (err instanceof Error && err.name === "NotAllowedError") {
+    return {
+      ok: false,
+      error: `${err.message} Check clipboard access and retry from a user gesture.`,
+    }
+  }
   return { ok: false, error: err instanceof Error ? err.message : String(err) }
 }
 
@@ -163,13 +172,16 @@ export function imageToolResult(result: ClipboardImageResult | ClipboardFailure)
 
 export async function writeClipboardText(
   clipboard: ClipboardAPI,
-  text: unknown
+  text: unknown,
+  signal?: AbortSignal
 ): Promise<ClipboardWriteResult | ClipboardFailure> {
   if (typeof text !== "string") {
     return { ok: false, error: "`text` must be a string." }
   }
   try {
-    await clipboard.writeText(text)
+    signal?.throwIfAborted()
+    if (signal) await clipboard.writeText(text, { signal })
+    else await clipboard.writeText(text)
     return { ok: true, length: text.length }
   } catch (err) {
     return failure(err)
@@ -177,10 +189,13 @@ export async function writeClipboardText(
 }
 
 export async function clearClipboard(
-  clipboard: ClipboardAPI
+  clipboard: ClipboardAPI,
+  signal?: AbortSignal
 ): Promise<{ ok: true } | ClipboardFailure> {
   try {
-    await clipboard.clear()
+    signal?.throwIfAborted()
+    if (signal) await clipboard.clear({ signal })
+    else await clipboard.clear()
     return { ok: true }
   } catch (err) {
     return failure(err)
@@ -230,7 +245,7 @@ export function createClipboardTools(clipboard: ClipboardAPI): PluginToolRegistr
           additionalProperties: false,
         },
       },
-      execute: async (args) => writeClipboardText(clipboard, args.text),
+      execute: async (args, context) => writeClipboardText(clipboard, args.text, context?.signal),
     }),
     definePluginTool({
       name: "clipboard_clear",
@@ -241,7 +256,7 @@ export function createClipboardTools(clipboard: ClipboardAPI): PluginToolRegistr
         requiresApproval: true,
         parametersSchema: { type: "object", properties: {}, additionalProperties: false },
       },
-      execute: async () => clearClipboard(clipboard),
+      execute: async (_, context) => clearClipboard(clipboard, context?.signal),
     }),
   ]
 }
@@ -256,15 +271,23 @@ export const manifest = definePluginManifest(manifestJson)
  * `plugin.json`; the host prefixes each `kind` with the plugin id.
  */
 export function createClipboardWorkflowNodes(clipboard: ClipboardAPI): PluginNodeDef[] {
-  const executors: Record<string, PluginNodeDef["execute"]> = {
-    "action.readText": async () => ({ output: await readClipboardStatus(clipboard) }),
-    "action.writeText": async ({ params }) => ({
-      output: await writeClipboardText(clipboard, params.text),
-    }),
-    "action.clear": async () => ({ output: await clearClipboard(clipboard) }),
+  const operations: Record<
+    string,
+    (params: Record<string, unknown>, signal: AbortSignal) => Promise<ClipboardToolResult>
+  > = {
+    "action.readText": () => readClipboardStatus(clipboard),
+    "action.writeText": (params, signal) => writeClipboardText(clipboard, params.text, signal),
+    "action.clear": (_, signal) => clearClipboard(clipboard, signal),
   }
   return (manifest.workflows?.nodes ?? []).map((node) =>
-    defineWorkflowNode({ ...node, execute: executors[node.kind] })
+    defineWorkflowNode({
+      ...node,
+      execute: async ({ params, signal }) => {
+        const output = await operations[node.kind](params, signal)
+        if (!output.ok) throw new Error(output.error)
+        return { output }
+      },
+    })
   )
 }
 
