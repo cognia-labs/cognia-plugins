@@ -137,15 +137,13 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
           additionalProperties: false,
         },
       },
-      execute: async (args, tc) => {
-        // Native creation is synchronous up to its first artifact commit.
-        tc.signal?.throwIfAborted()
-        return runtime.create({
+      execute: async (args, tc) =>
+        runtime.create({
           ...(args as { title: string; operations?: PresentationOperation[] }),
           sessionId: tc.sessionId,
           messageId: tc.messageId,
-        })
-      },
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: PRESENTATION_TOOL_NAMES[1],
@@ -168,6 +166,7 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
           ...(args as { handle?: string; title?: string }),
           sessionId: tc.sessionId,
           messageId: tc.messageId,
+          signal: tc.signal,
         }),
     }),
     definePluginTool({
@@ -199,15 +198,12 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
           additionalProperties: false,
         },
       },
-      execute: async (args) =>
-        runtime.apply(
-          args as {
-            artifactId: string
-            expectedVersion: number
-            operations: PresentationOperation[]
-            changeDescription?: string
-          }
-        ),
+      execute: async (args, tc) =>
+        runtime.apply({
+          ...(args as Parameters<typeof runtime.apply>[0]),
+          agentAuthored: true,
+          signal: tc.signal,
+        }),
     }),
     definePluginTool({
       name: PRESENTATION_TOOL_NAMES[4],
@@ -258,7 +254,7 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
         },
         timeoutMs: FILE_DIALOG_TIMEOUT_MS,
       },
-      execute: async (args) => {
+      execute: async (args, tc) => {
         const input = args as {
           artifactId: string
           suggestedName?: string
@@ -267,7 +263,8 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
         return runtime.exportPptx(
           input.artifactId,
           input.suggestedName,
-          input.allowUnsupportedFeatureLoss
+          input.allowUnsupportedFeatureLoss,
+          tc.signal
         )
       },
     }),

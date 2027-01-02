@@ -91,6 +91,7 @@ export interface PresentationSlide {
   id: string
   title: string
   elements: SlideElement[]
+  hidden?: boolean
   speakerNotes?: string
   sourceNote?: string
 }
@@ -329,6 +330,7 @@ export function parsePresentation(content: string): PresentationDeck {
       !isRecord(slide) ||
       typeof slide.id !== "string" ||
       typeof slide.title !== "string" ||
+      (slide.hidden !== undefined && typeof slide.hidden !== "boolean") ||
       !Array.isArray(slide.elements)
     )
       throw new Error("Corrupt Cognia presentation payload: a slide is malformed.")

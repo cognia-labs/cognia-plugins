@@ -34,8 +34,9 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
   }
   const createArtifact = async (
     deck: PresentationDeck,
-    options: { sessionId?: string; messageId?: string }
+    options: { sessionId?: string; messageId?: string; signal?: AbortSignal }
   ) => {
+    options.signal?.throwIfAborted()
     const artifactId = await ctx.artifact.createArtifact({
       title: deck.title,
       content: JSON.stringify(deck),
@@ -45,6 +46,7 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
       schemaVersion: PRESENTATION_SCHEMA_VERSION,
       sessionId: options.sessionId,
       messageId: options.messageId,
+      ...(options.signal && { signal: options.signal }),
       metadata: {
         sourceOrigin: "tool",
         // Every artifact this runtime creates comes from an agent tool call.
@@ -61,7 +63,9 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
       operations?: PresentationOperation[]
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const deck = applyPresentationOperations(
         createPresentation(input.title),
         input.operations ?? []
@@ -78,7 +82,9 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
       title?: string
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const file = input.handle
         ? await ctx.files.readAttachment(input.handle)
         : (
@@ -88,6 +94,7 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
               maxBytes: 100 * 1024 * 1024,
             })
           )[0]
+      input.signal?.throwIfAborted()
       if (!file) return { ok: false as const, cancelled: true as const }
       const deck = await importPptx(file.bytes, file.name)
       if (input.title?.trim()) deck.title = input.title.trim()
@@ -113,19 +120,27 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
       expectedVersion: number
       operations: PresentationOperation[]
       changeDescription?: string
+      agentAuthored?: boolean
+      signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const { deck } = read(input.artifactId)
       const updated = applyPresentationOperations(deck, input.operations)
       const artifact = ctx.artifact.updateArtifact(input.artifactId, {
         content: JSON.stringify(updated),
         expectedVersion: input.expectedVersion,
+        agentAuthored: input.agentAuthored,
         changeDescription: input.changeDescription ?? ctx.i18n.t("history.edit"),
       })
-      ctx.artifact.openArtifact(input.artifactId)
+      const staged =
+        artifact.staged ??
+        (artifact.version === input.expectedVersion ? ("unchanged" as const) : ("applied" as const))
+      if (staged === "applied") ctx.artifact.openArtifact(input.artifactId)
       return {
         ok: true as const,
         artifactId: input.artifactId,
         version: artifact.version,
+        staged,
         findings: validatePresentation(updated),
       }
     },
@@ -152,8 +167,10 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
     exportPptx: async (
       artifactId: string,
       suggestedName?: string,
-      allowUnsupportedFeatureLoss = false
+      allowUnsupportedFeatureLoss = false,
+      signal?: AbortSignal
     ) => {
+      signal?.throwIfAborted()
       const { deck } = read(artifactId)
       if (deck.importedFeatures.length > 0 && !allowUnsupportedFeatureLoss) {
         return {
@@ -175,7 +192,9 @@ export function createPresentationsRuntime(ctx: PresentationsPluginContext) {
           error: "The presentation has validation errors; fix them before exporting.",
         }
       const bytes = await exportPptx(deck)
+      signal?.throwIfAborted()
       const reopened = await validatePptxRoundTrip(bytes, deck)
+      signal?.throwIfAborted()
       if (!reopened.valid)
         return {
           ok: false as const,

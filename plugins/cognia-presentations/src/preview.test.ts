@@ -220,3 +220,17 @@ it("draws mixed runs with their own size, weight and style (F14)", () => {
   expect(beta.style.color).toBe("rgb(255, 0, 0)")
   expect(beta.style.fontWeight).toBe("")
 })
+
+it("marks hidden slides in navigation and in the selected slide label", () => {
+  const deck = deckWithTwoSlides()
+  deck.slides[1].hidden = true
+  const container = document.createElement("div")
+  createPresentationRenderer(t, noLocale).mount(
+    { content: JSON.stringify(deck) } as never,
+    container
+  )
+  const second = container.querySelectorAll("nav button")[1] as HTMLButtonElement
+  expect(second).toHaveTextContent(/Two.*hidden/i)
+  second.click()
+  expect(container.querySelector(".cpres-canvas")).toHaveAccessibleName(/Two.*hidden/i)
+})

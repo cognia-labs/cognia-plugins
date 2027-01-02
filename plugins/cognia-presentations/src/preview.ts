@@ -170,13 +170,17 @@ function renderDeck(
   const nav = document.createElement("nav")
   nav.setAttribute("aria-label", t("preview.slides"))
   nav.style.cssText = "display:flex;gap:6px;overflow-x:auto;padding-bottom:2px"
-  deck.slides.forEach((slide, index) => {
+  const label = (index: number) => {
+    const slide = deck.slides[index]
+    return slide.hidden ? t("preview.hiddenSlide", { title: slide.title }) : slide.title
+  }
+  deck.slides.forEach((_, index) => {
     const button = document.createElement("button")
     button.type = "button"
     button.className = "cpres-thumb"
     button.dataset.focusKey = `slide:${index}`
-    button.textContent = `${index + 1}. ${slide.title}`
-    button.title = t("preview.slideLabel", { index: index + 1, title: slide.title })
+    button.textContent = `${index + 1}. ${label(index)}`
+    button.title = t("preview.slideLabel", { index: index + 1, title: label(index) })
     button.setAttribute("aria-pressed", String(index === active))
     button.addEventListener("click", () => select(index))
     nav.appendChild(button)
@@ -192,7 +196,7 @@ function renderDeck(
   canvas.setAttribute("aria-roledescription", t("preview.slideRole"))
   canvas.setAttribute(
     "aria-label",
-    t("preview.slideLabel", { index: active + 1, title: slide.title })
+    t("preview.slideLabel", { index: active + 1, title: label(active) })
   )
   canvas.tabIndex = 0
   canvas.dataset.focusKey = "canvas"

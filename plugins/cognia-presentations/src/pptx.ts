@@ -95,6 +95,74 @@ export async function exportPptx(deck: PresentationDeck): Promise<Uint8Array> {
 }
 
 const MAX_IMPORT_SLIDES = 500
+
+const PRESENTATION_NAMESPACES = new Map([
+  ["http://schemas.openxmlformats.org/presentationml/2006/main", "p"],
+  ["http://purl.oclc.org/ooxml/presentationml/main", "p"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/main", "a"],
+  ["http://purl.oclc.org/ooxml/drawingml/main", "a"],
+  ["http://schemas.openxmlformats.org/drawingml/2006/chart", "c"],
+  ["http://purl.oclc.org/ooxml/drawingml/chart", "c"],
+  ["http://schemas.openxmlformats.org/officeDocument/2006/relationships", "r"],
+  ["http://purl.oclc.org/ooxml/officeDocument/relationships", "r"],
+  ["http://schemas.openxmlformats.org/package/2006/relationships", "rel"],
+  ["http://purl.org/dc/elements/1.1/", "dc"],
+])
+
+function presentationName({ uri, local }: { uri: string; local: string }): string {
+  return uri ? `${PRESENTATION_NAMESPACES.get(uri) ?? "other"}:${local}` : local
+}
+
+async function presentationPart(source: string) {
+  const { SaxesParser } = await import("saxes")
+  const parser = new SaxesParser({ xmlns: true })
+  const pieces: string[] = []
+  const stack: string[] = []
+  const slideIds: string[] = []
+  let root = ""
+  let hidden = false
+  let hasSlideList = false
+  parser.on("opentag", (tag) => {
+    const name = presentationName(tag)
+    if (!stack.length) {
+      root = name
+      if (name === "p:sld") {
+        const show = tag.attributes.show?.value ?? "1"
+        if (!["0", "1", "true", "false", "on", "off"].includes(show))
+          throw new Error(`Invalid slide visibility: ${show}`)
+        hidden = ["0", "false", "off"].includes(show)
+      }
+    }
+    if (name === "p:sldIdLst" && stack.length === 1) hasSlideList = true
+    if (stack.at(-1) === "p:sldIdLst") {
+      const id = Object.values(tag.attributes).find((attr) => presentationName(attr) === "r:id")
+      if (name !== "p:sldId" || !id?.value) throw new Error("Invalid slide entry in slide list.")
+      slideIds.push(id.value)
+    }
+    stack.push(name)
+    let open = `<${name}`
+    for (const attr of Object.values(tag.attributes)) {
+      if (attr.prefix === "xmlns" || attr.name === "xmlns") continue
+      open += ` ${presentationName(attr)}="${escapeXml(attr.value)}"`
+    }
+    pieces.push(open + (tag.isSelfClosing ? "/>" : ">"))
+  })
+  const text = (value: string) => pieces.push(escapeXml(value))
+  parser.on("text", text)
+  parser.on("cdata", text)
+  parser.on("closetag", (tag) => {
+    const name = stack.pop()
+    if (!tag.isSelfClosing) pieces.push(`</${name}>`)
+  })
+  parser.write(source).close()
+  return { xml: pieces.join(""), root, hidden, slideIds, hasSlideList }
+}
+
+async function optionalPart(zip: JSZip, path: string): Promise<string | undefined> {
+  const file = zip.file(path)
+  if (!file) return undefined
+  return (await presentationPart(await file.async("string"))).xml
+}
 const MAX_IMPORT_MEDIA_BYTES = 16 * 1024 * 1024
 const IMAGE_MIME_BY_EXTENSION: Record<string, "image/png" | "image/jpeg"> = {
   png: "image/png",
@@ -115,8 +183,12 @@ export async function importPptx(
   const zip = await JSZipCtor.loadAsync(bytes).catch(() => {
     throw new Error("Invalid PPTX package: not a readable ZIP archive.")
   })
-  const presentationXml = await zip.file("ppt/presentation.xml")?.async("string")
-  if (!presentationXml) throw new Error("Invalid PPTX package: ppt/presentation.xml is missing.")
+  const part = zip.file("ppt/presentation.xml")
+  if (!part) throw new Error("Invalid PPTX package: ppt/presentation.xml is missing.")
+  const presentation = await presentationPart(await part.async("string"))
+  if (presentation.root !== "p:presentation" || !presentation.hasSlideList)
+    throw new Error("Invalid PPTX package: presentation slide list is missing.")
+  const presentationXml = presentation.xml
 
   const features = new Set<string>()
   const deck = createPresentation((await packageTitle(zip)) || baseName(filename))
@@ -132,8 +204,11 @@ export async function importPptx(
     }
   }
 
-  const slidePaths = await slideOrder(zip, presentationXml)
-  if (slidePaths.length > MAX_IMPORT_SLIDES) features.add("truncated slide list")
+  const slidePaths = await slideOrder(zip, presentation.slideIds)
+  if (slidePaths.length > MAX_IMPORT_SLIDES)
+    throw new Error(
+      `The presentation has ${slidePaths.length} slides. Import at most ${MAX_IMPORT_SLIDES} at a time.`
+    )
   // JSZip materialises intermediate directories as `dir: true` entries; only
   // real files count when scanning package parts.
   const partPaths = Object.keys(zip.files).filter((path) => !zip.files[path].dir)
@@ -141,12 +216,15 @@ export async function importPptx(
   const importedChartParts = new Set<string>()
 
   deck.slides = []
-  for (const [index, path] of slidePaths.slice(0, MAX_IMPORT_SLIDES).entries()) {
-    const xml = await zip.file(path)!.async("string")
+  for (const [index, path] of slidePaths.entries()) {
+    const { xml, root, hidden } = await presentationPart(await zip.file(path)!.async("string"))
+    if (root !== "p:sld" || !/<p:cSld\b/.test(xml))
+      throw new Error(`Invalid slide ${index + 1} in ${path}.`)
     const rels = await relationships(zip, relsPathFor(path))
     const slide = await importSlide(zip, xml, rels, deck, index, features, importedChartParts)
     if (/<p:timing[\s>]/.test(xml) || /<p:transition[\s>]/.test(xml))
       features.add("animations/transitions")
+    if (hidden) slide.hidden = true
     deck.slides.push(slide)
   }
 
@@ -430,7 +508,7 @@ async function importGraphicFrame(
   const chartTarget = chartRel ? rels.get(chartRel)?.target : undefined
   if (!chartTarget) return null
   const chartPath = resolvePart("ppt/slides", chartTarget)
-  const chartXml = await zip.file(chartPath)?.async("string")
+  const chartXml = await optionalPart(zip, chartPath)
   if (!chartXml) return null
   const chart = importChart(chartXml, geometry, id, features)
   if (chart) importedChartParts.add(chartPath)
@@ -510,7 +588,7 @@ function importChart(
 }
 
 async function importNotes(zip: JSZip, path: string): Promise<string | undefined> {
-  const xml = await zip.file(path)?.async("string")
+  const xml = await optionalPart(zip, path)
   if (!xml) return undefined
   const body = xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) ?? []
   // The notes slide's first shapes are placeholders (slide image, header); the
@@ -579,30 +657,35 @@ async function relationships(
   relsPath: string
 ): Promise<Map<string, PackageRelationship>> {
   const map = new Map<string, PackageRelationship>()
-  const xml = await zip.file(relsPath)?.async("string")
+  const xml = await optionalPart(zip, relsPath)
   if (!xml) return map
-  for (const match of xml.matchAll(/<Relationship\b[^>]*\/>/g)) {
+  for (const match of xml.matchAll(/<rel:Relationship\b[^>]*>/g)) {
     const id = match[0].match(/\bId="([^"]+)"/)?.[1]
     const type = match[0].match(/\bType="([^"]+)"/)?.[1]
     const target = match[0].match(/\bTarget="([^"]+)"/)?.[1]
-    if (id && type && target) map.set(id, { type, target })
+    if (id && type && target) {
+      const key = decodeXml(id)
+      if (map.has(key)) throw new Error(`Duplicate relationship ${key} in ${relsPath}.`)
+      map.set(key, { type, target: decodeXml(target) })
+    }
   }
   return map
 }
 
 /** Ordered slide part paths from `p:sldIdLst` → presentation rels. */
-async function slideOrder(zip: JSZip, presentationXml: string): Promise<string[]> {
+async function slideOrder(zip: JSZip, ids: string[]): Promise<string[]> {
   const rels = await relationships(zip, "ppt/_rels/presentation.xml.rels")
-  const ordered = [...presentationXml.matchAll(/<p:sldId\b[^>]*\br:id="([^"]+)"[^>]*\/>/g)]
-    .map((match) => rels.get(match[1]))
-    .filter((rel): rel is PackageRelationship => Boolean(rel))
-    .filter((rel) => rel.type.endsWith("/slide"))
-    .map((rel) => resolvePart("ppt", rel.target))
-    .filter((path) => Boolean(zip.file(path)))
-  if (ordered.length) return ordered
-  return Object.keys(zip.files)
-    .filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
-    .sort((a, b) => slideNumber(a) - slideNumber(b))
+  const seen = new Set<string>()
+  return ids.map((id, index) => {
+    const rel = rels.get(id)
+    if (!rel?.type.endsWith("/slide"))
+      throw new Error(`Missing slide ${index + 1} relationship ${id}.`)
+    const path = resolvePart("ppt", rel.target)
+    if (!zip.file(path)) throw new Error(`Missing slide ${index + 1} part ${path}.`)
+    if (seen.has(path)) throw new Error(`Duplicate slide part ${path}.`)
+    seen.add(path)
+    return path
+  })
 }
 
 function relsPathFor(partPath: string): string {
@@ -612,7 +695,9 @@ function relsPathFor(partPath: string): string {
 
 /** Resolve a relationship target relative to its owning part's directory. */
 function resolvePart(baseDir: string, target: string): string {
-  const segments = [...baseDir.split("/"), ...target.split("/")]
+  const segments = target.startsWith("/")
+    ? target.split("/")
+    : [...baseDir.split("/"), ...target.split("/")]
   const resolved: string[] = []
   for (const segment of segments) {
     if (!segment || segment === ".") continue
@@ -623,7 +708,7 @@ function resolvePart(baseDir: string, target: string): string {
 }
 
 async function packageTitle(zip: JSZip): Promise<string | undefined> {
-  const xml = await zip.file("docProps/core.xml")?.async("string")
+  const xml = await optionalPart(zip, "docProps/core.xml")
   const title = xml?.match(/<dc:title>([\s\S]*?)<\/dc:title>/)?.[1]
   return title ? decodeXml(title).trim() || undefined : undefined
 }
@@ -670,8 +755,8 @@ export async function validatePptxRoundTrip(
   const presentation = zip.file("ppt/presentation.xml")
   if (!presentation)
     return { valid: false, slideCount: 0, issues: ["The package has no presentation part."] }
-  const xml = await presentation.async("string")
-  const slideCount = [...xml.matchAll(/<p:sldId\b/g)].length
+  const { slideIds } = await presentationPart(await presentation.async("string"))
+  const slideCount = slideIds.length
   const issues: string[] = []
   if (!zip.file("[Content_Types].xml") || !zip.file("ppt/slideMasters/slideMaster1.xml"))
     issues.push("The package is missing its content types or slide master.")
@@ -719,19 +804,46 @@ async function textFormattingIssues(
   const reopened = await importPptx(bytes, "roundtrip.pptx")
   const issues: string[] = []
   expected.slides.forEach((slide, index) => {
-    const back = new Map<string, number>()
-    for (const element of reopened.slides[index]?.elements ?? []) {
-      const signature = textSignature(element)
-      if (signature) back.set(signature, (back.get(signature) ?? 0) + 1)
+    const actual = reopened.slides[index]
+    if (Boolean(actual?.hidden) !== Boolean(slide.hidden))
+      issues.push(`Slide ${slide.id} changed visibility on reopen.`)
+    if (actual?.speakerNotes !== slide.speakerNotes)
+      issues.push(`Slide ${slide.id} changed speaker notes on reopen.`)
+    const elements = actual?.elements ?? []
+    if (elements.length !== slide.elements.length + (slide.sourceNote ? 1 : 0))
+      issues.push(`Slide ${slide.id} changed element count on reopen.`)
+    if (slide.sourceNote) {
+      const source = elements.at(-1)
+      if (source?.type !== "text" || source.text !== slide.sourceNote)
+        issues.push(`Slide ${slide.id} changed its source note on reopen.`)
     }
-    for (const element of slide.elements) {
-      const signature = textSignature(element)
-      if (!signature) continue
-      const left = back.get(signature) ?? 0
-      if (left > 0) back.set(signature, left - 1)
-      else
+    slide.elements.forEach((element, position) => {
+      const back = elements[position]
+      if (back?.type !== element.type)
+        issues.push(`Element ${element.id} on slide ${slide.id} changed type or position.`)
+      else if (textSignature(element) !== textSignature(back))
         issues.push(`Text ${element.id} on slide ${slide.id} does not reopen with its formatting.`)
-    }
+      else if (
+        element.type === "table" &&
+        back.type === "table" &&
+        JSON.stringify(element.rows) !== JSON.stringify(back.rows)
+      )
+        issues.push(`Table ${element.id} on slide ${slide.id} changed its cells.`)
+      else if (
+        element.type === "chart" &&
+        back.type === "chart" &&
+        (JSON.stringify(element.labels) !== JSON.stringify(back.labels) ||
+          JSON.stringify(chartSeries(element).map((series) => series.values)) !==
+            JSON.stringify(chartSeries(back).map((series) => series.values)))
+      )
+        issues.push(`Chart ${element.id} on slide ${slide.id} changed its data.`)
+      else if (
+        element.type === "image" &&
+        back.type === "image" &&
+        element.dataBase64.replace(/=+$/, "") !== back.dataBase64.replace(/=+$/, "")
+      )
+        issues.push(`Image ${element.id} on slide ${slide.id} changed on reopen.`)
+    })
   })
   return issues
 }
@@ -777,7 +889,7 @@ function slideXml(
   return {
     xml:
       xmlHeader +
-      `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${elements}${source}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`,
+      `<p:sld${slide.hidden ? ' show="0"' : ""} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${elements}${source}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`,
     rels:
       xmlHeader +
       `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationships.join("")}</Relationships>`,
@@ -1052,9 +1164,6 @@ function notesMasterXml() {
     xmlHeader +
     `<p:notesMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMap accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" bg1="lt1" bg2="lt2" folHlink="folHlink" hlink="hlink" tx1="dk1" tx2="dk2"/><p:hf hdr="1" ftr="1" dt="1" sldNum="1"/><p:notesStyle/></p:notesMaster>`
   )
-}
-function slideNumber(path: string) {
-  return Number(path.match(/slide(\d+)/)?.[1] ?? 0)
 }
 function color(value: string) {
   return normalizeHexColor(value, "000000")

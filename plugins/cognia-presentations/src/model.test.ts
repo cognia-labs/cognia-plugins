@@ -376,3 +376,12 @@ describe("text runs (F14)", () => {
     ).toThrow(message)
   })
 })
+
+it("rejects ambiguous slide visibility metadata", () => {
+  const deck = applyPresentationOperations(createPresentation("Deck"), [
+    { op: "addSlide", title: "Page" },
+  ])
+  expect(() =>
+    parsePresentation(JSON.stringify({ ...deck, slides: [{ ...deck.slides[0], hidden: "false" }] }))
+  ).toThrow(/malformed/)
+})

@@ -31,6 +31,7 @@ interface ResultPayload {
   saved?: boolean
   cancelled?: boolean
   artifactId?: string
+  staged?: "review" | "applied" | "unchanged"
   version?: number
   byteLength?: number
   deck?: { title?: string; slides?: unknown[] }
@@ -95,6 +96,12 @@ export function createPresentationResultCard(deps: PresentationResultCardDeps = 
                 <span data-testid="presentation-result-slides">
                   {t("card.slides", { count: slideCount })}
                 </span>
+              ) : null}
+              {payload.staged === "review" ? (
+                <Badge variant="secondary">{t("card.awaitingReview")}</Badge>
+              ) : null}
+              {payload.staged === "unchanged" ? (
+                <Badge variant="secondary">{t("card.unchanged")}</Badge>
               ) : null}
               {typeof payload.version === "number" ? (
                 <span>{t("card.version", { version: payload.version })}</span>

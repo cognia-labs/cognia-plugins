@@ -13,6 +13,7 @@ jest.mock("./pptx", () => ({
 import type { Artifact } from "@cognia/plugin-sdk"
 import { PRESENTATION_ARTIFACT_KIND } from "./model"
 import manifestJson from "../plugin.json"
+import { createPresentationTools } from "./tools"
 import { createPresentationsRuntime, normalizePptxName } from "./runtime"
 
 const EN = manifestJson.i18n.locales.en as Record<string, string>
@@ -214,3 +215,76 @@ it("applies operations with optimistic version checking", async () => {
   expect(deck.slides).toHaveLength(2)
   expect(updateArtifact).toHaveBeenCalledWith("p1", expect.objectContaining({ expectedVersion: 1 }))
 })
+
+it("requests artifact review for tool edits and returns the pending receipt unchanged", async () => {
+  const { ctx } = createCtx()
+  await seed(createPresentationsRuntime(ctx))
+  const artifactId = "p1"
+  const api = (ctx as { artifact: import("@cognia/plugin-sdk").PluginArtifactAPI }).artifact
+  const current = api.getArtifact(artifactId)!
+  const write = jest
+    .spyOn(api, "updateArtifact")
+    .mockReturnValueOnce({ ...current, staged: "review" })
+  jest.mocked(api.openArtifact).mockClear()
+  const tool = createPresentationTools(ctx as never).find(
+    (entry) => entry.name === "presentations_apply_operations"
+  )!
+  const receipt = await tool.execute(
+    { artifactId, expectedVersion: 1, operations: [{ op: "addSlide", title: "Proposed" }] },
+    { signal: new AbortController().signal } as never
+  )
+  expect(write).toHaveBeenCalledWith(
+    artifactId,
+    expect.objectContaining({ agentAuthored: true, expectedVersion: 1 })
+  )
+  expect(receipt).toMatchObject({ ok: true, artifactId, version: 1, staged: "review" })
+  expect(api.openArtifact).not.toHaveBeenCalled()
+  expect(api.getArtifact(artifactId)).toEqual(current)
+})
+
+it.each(["presentations_import_pptx", "presentations_export_pptx"])(
+  "does not commit %s after cancellation during processing",
+  async (name) => {
+    const { ctx, artifacts, save } = createCtx()
+    await seed(createPresentationsRuntime(ctx))
+    const tool = createPresentationTools(ctx).find((entry) => entry.name === name)!
+    const controller = new AbortController()
+    const pending = tool.execute(
+      name === "presentations_import_pptx" ? { handle: "file" } : { artifactId: "p1" },
+      { signal: controller.signal } as never
+    )
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(artifacts.size).toBe(1)
+    expect(save).not.toHaveBeenCalled()
+  }
+)
+
+it.each([
+  ["create", 0, { title: "Result", operations: [{ op: "addSlide", title: "One" }] }],
+  ["import", 1, { handle: "x" }],
+] as const)(
+  "%s forwards cancellation through the Host's asynchronous owner lookup",
+  async (_verb, index, args) => {
+    const { ctx } = createCtx()
+
+    const control = new AbortController()
+    const api = (
+      ctx as unknown as { artifact: { createArtifact: jest.Mock; openArtifact: jest.Mock } }
+    ).artifact
+    const commit = jest.fn(() => "should-not-exist")
+    api.createArtifact.mockImplementationOnce(async (options: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      control.abort()
+      options.signal?.throwIfAborted()
+      return commit()
+    })
+    const tool = createPresentationTools(ctx as never)[index]
+    await expect(
+      tool.execute(args, { sessionId: "chat-a", signal: control.signal } as never)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(api.createArtifact.mock.calls[0][0].signal).toBe(control.signal)
+    expect(commit).not.toHaveBeenCalled()
+    expect(api.openArtifact).not.toHaveBeenCalled()
+  }
+)

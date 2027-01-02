@@ -107,3 +107,17 @@ describe("PresentationResultCard", () => {
     expect(container).toBeEmptyDOMElement()
   })
 })
+
+it("distinguishes an edit awaiting review from an applied revision", () => {
+  const Card = createPresentationResultCard()
+  const { rerender } = render(
+    <Card part={part({ ok: true, artifactId: "a", staged: "review", version: 1 })} />
+  )
+  expect(screen.getByText("Awaiting review")).toBeInTheDocument()
+  rerender(<Card part={part({ ok: true, artifactId: "a", staged: "unchanged", version: 1 })} />)
+  expect(screen.getByText("Already current")).toBeInTheDocument()
+  expect(screen.queryByText("Awaiting review")).not.toBeInTheDocument()
+  rerender(<Card part={part({ ok: true, artifactId: "a", staged: "applied", version: 2 })} />)
+  expect(screen.queryByText("Already current")).not.toBeInTheDocument()
+  expect(screen.queryByText("Awaiting review")).not.toBeInTheDocument()
+})

@@ -108,7 +108,7 @@ it("imports slide order, geometry, images, tables, charts, and notes from a real
   )
   zip.file(
     "ppt/slides/slide2.xml",
-    `<?xml version="1.0"?><p:sld xmlns:a="${A_NS}" xmlns:r="${R_NS}" xmlns:p="${P_NS}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="457200"/><a:ext cx="7315200" cy="685800"/></a:xfrm><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Second</a:t></a:r></a:p></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+    `<?xml version="1.0"?><p:sld xmlns:a="${A_NS}" xmlns:r="${R_NS}" xmlns:p="${P_NS}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="457200"/><a:ext cx="7315200" cy="685800"/></a:xfrm><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
   )
   zip.file(
     "ppt/slides/_rels/slide2.xml.rels",
@@ -120,7 +120,7 @@ it("imports slide order, geometry, images, tables, charts, and notes from a real
   )
   zip.file(
     "ppt/notesSlides/notesSlide1.xml",
-    `<?xml version="1.0"?><p:notes xmlns:a="${A_NS}" xmlns:p="${P_NS}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Talk about pricing.</a:t></a:r></a:p></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`
+    `<?xml version="1.0"?><p:notes xmlns:a="${A_NS}" xmlns:p="${P_NS}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Talk about pricing.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`
   )
   zip.file(
     "ppt/media/image1.png",
@@ -406,4 +406,94 @@ describe("mixed text formatting (F14)", () => {
       `Text ${element.id} on slide ${deck.slides[0].id} does not reopen with its formatting.`,
     ])
   })
+})
+
+function deckForImport() {
+  return applyPresentationOperations(
+    createPresentation("Quarterly"),
+    ["First", "Draft", "Third"].map((title) => ({
+      op: "addSlide" as const,
+      title,
+      elements: [{ type: "text" as const, id: "e1", x: 1, y: 1, width: 3, height: 1, text: title }],
+    }))
+  )
+}
+
+it.each(["0", "false"])(
+  "uses namespace URIs and preserves the hidden state show=%s through slide edits",
+  async (show) => {
+    const deck = deckForImport()
+    const zip = await JSZip.loadAsync(await exportPptx(deck))
+    const slide = "ppt/slides/slide2.xml"
+    zip.file(
+      slide,
+      (await zip.file(slide)!.async("string"))
+        .replace("<p:sld ", `<p:sld show="${show}" `)
+        .replaceAll("xmlns:p=", "xmlns:ppt=")
+        .replaceAll(/<(\/?)p:/g, "<$1ppt:")
+        .replaceAll("xmlns:a=", "xmlns:draw=")
+        .replaceAll(/<(\/?)a:/g, "<$1draw:")
+    )
+    const part = "ppt/presentation.xml"
+    zip.file(
+      part,
+      (await zip.file(part)!.async("string"))
+        .replace('r:id="rId3"/>', 'r:id="rId3"></p:sldId>')
+        .replaceAll("xmlns:p=", "xmlns=")
+        .replaceAll(/<(\/?)p:/g, "<$1")
+        .replaceAll("xmlns:r=", "xmlns:rel=")
+        .replaceAll("r:id=", "rel:id=")
+    )
+    const rels = "ppt/_rels/presentation.xml.rels"
+    zip.file(
+      rels,
+      (await zip.file(rels)!.async("string")).replace(
+        'slide2.xml"/>',
+        'slide2.xml"></Relationship>'
+      )
+    )
+    const bytes = await zip.generateAsync({ type: "uint8array" })
+    const imported = await importPptx(bytes)
+    expect(imported.slides.map((slide) => slide.title)).toEqual(["First", "Draft", "Third"])
+    expect(imported.slides[1].hidden).toBe(true)
+    expect((await validatePptxRoundTrip(bytes, deck)).valid).toBe(false)
+    const updated = applyPresentationOperations(imported, [
+      { op: "reorderSlide", slideId: imported.slides[1].id, index: 0 },
+    ])
+    const output = await exportPptx(updated)
+    const xml = await (await JSZip.loadAsync(output)).file("ppt/slides/slide1.xml")!.async("string")
+    expect(xml).toMatch(/<p:sld\s[^>]*show="0"/)
+    expect((await validatePptxRoundTrip(output, updated)).valid).toBe(true)
+  }
+)
+
+it("rejects unresolved or duplicate slide relationships instead of importing a partial deck", async () => {
+  const bytes = await exportPptx(deckForImport())
+  for (const id of ["missing", "rId2"]) {
+    const zip = await JSZip.loadAsync(bytes)
+    const path = "ppt/presentation.xml"
+    zip.file(path, (await zip.file(path)!.async("string")).replace('r:id="rId3"', `r:id="${id}"`))
+    await expect(importPptx(await zip.generateAsync({ type: "uint8array" }))).rejects.toThrow(
+      /slide/i
+    )
+  }
+})
+
+it("rejects malformed slide XML and checks the order of non-text slides", async () => {
+  const deck = deckForImport()
+  deck.slides.forEach((slide, i) => {
+    slide.elements = [
+      { id: "table", type: "table", x: 1, y: 1, width: 2, height: 1, rows: [[String(i)]] },
+    ]
+  })
+  const bytes = await exportPptx(deck)
+  const zip = await JSZip.loadAsync(bytes)
+  const path = "ppt/slides/slide1.xml"
+  zip.file(path, (await zip.file(path)!.async("string")).replace("</a:p>", "</a:p></a:p>"))
+  await expect(importPptx(await zip.generateAsync({ type: "uint8array" }))).rejects.toThrow(
+    /close tag/
+  )
+  expect((await validatePptxRoundTrip(bytes, deck)).valid).toBe(true)
+  deck.slides.reverse()
+  expect((await validatePptxRoundTrip(bytes, deck)).valid).toBe(false)
 })
