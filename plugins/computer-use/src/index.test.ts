@@ -397,7 +397,7 @@ describe("zoom / wait / OCR fallbacks", () => {
       toolContext as never
     )
 
-    const origin = { sessionId: "chat", messageId: "m1" }
+    const origin = { sessionId: "chat", messageId: "m1", signal }
     expect(mockedAutomation.findText).toHaveBeenCalledWith(
       { query: "Save", state: buildRevision(), signal },
       origin
@@ -581,6 +581,24 @@ describe("click_text when several blocks read the same", () => {
     await expect(
       tool.execute({ query: "Send", state: buildRevision() }, { config: {} })
     ).rejects.toBe(refusal)
+  })
+})
+
+describe("stopping one call", () => {
+  it.each([
+    ["list_apps", "listApps", {}],
+    ["get_app_state", "getAppState", { sessionId: "s", locator: {} }],
+    ["query_elements", "queryElements", { sessionId: "s", lineageId: "l", revision: 1 }],
+    ["expand_element", "expandElement", { handle: {} }],
+    ["zoom", "zoom", { sessionId: "s", lineageId: "l", revision: 1, region: {} }],
+  ] as const)("%s hands its own signal to the Host", async (name, method, args) => {
+    const tool = await getTool(name)
+    const { signal } = new AbortController()
+    const call = mockedAutomation[method] as jest.Mock
+    const answer = new Error("stop here")
+    call.mockRejectedValueOnce(answer)
+    await expect(tool.execute(args, { config: {}, signal } as never)).rejects.toBe(answer)
+    expect(call.mock.lastCall?.at(-1)).toEqual({ signal })
   })
 })
 

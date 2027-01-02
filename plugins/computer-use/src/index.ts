@@ -331,7 +331,9 @@ function buildPluginTools(
     sessionId?: string
     messageId?: string
     sandboxRuntimeRef?: string
+    signal?: AbortSignal
   }) => ({
+    ...(context.signal ? { signal: context.signal } : {}),
     ...(context.sessionId ? { sessionId: context.sessionId } : {}),
     ...(context.messageId ? { messageId: context.messageId } : {}),
     ...(context.sandboxRuntimeRef ? { sandboxRuntimeRef: context.sandboxRuntimeRef } : {}),
@@ -517,10 +519,8 @@ function buildPluginTools(
       },
       execute: async (args, context) => {
         const input = args as unknown as { request: ActionRequest }
-        const signal = context?.signal
-        signal?.throwIfAborted()
-        const options = { ...origin(context), ...(signal ? { signal } : {}) }
-        return automation.performAction(input.request, options)
+        context?.signal?.throwIfAborted()
+        return automation.performAction(input.request, origin(context))
       },
     }),
   ]
